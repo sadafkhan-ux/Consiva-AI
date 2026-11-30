@@ -29,14 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.dsr.errors import CaseNotReadyError, DsrNotFoundError
 from app.agents.dsr.rules import request_classifier
 from app.agents.dsr.schemas import case
-from app.agents.dsr.services import lifecycle
+from app.agents.dsr.services import lifecycle, sla_service
 from app.db.models import DsrRequest
 from app.db.repositories import dsr_repository
 from app.services import audit_service
 
-# The statutory response window Consiva defaults to. An organization that has a
-# different obligation configures it; this is a default, not a legal assertion.
-DEFAULT_SLA_DAYS = 30
+# The response window a case starts with, before it is classified. Once its type is known the
+# deadline is reset from that type (sla_service.days_for, migration 0065).
+DEFAULT_SLA_DAYS = sla_service.DEFAULT_SLA_DAYS
 
 
 # 6 random bytes -> 12 hex characters. The reference is unique per organization,
@@ -85,6 +85,7 @@ async def create_case(
     audit_extra: dict | None = None,
     sla_days: int = DEFAULT_SLA_DAYS,
     now: datetime | None = None,
+    representation: dict | None = None,
 ) -> tuple[DsrRequest, bool]:
     """Open a case. Returns (case, is_new).
 
@@ -117,7 +118,11 @@ async def create_case(
         requester_reference=(requester_reference or "").strip() or None,
         idempotency_key=idempotency_key,
         created_by_user_id=created_by_user_id,
+        **(representation or {}),
     )
+    if representation and representation.get("requester_role", case.ROLE_SELF) != case.ROLE_SELF:
+        # Who is asking is part of the case's opening record; their contact details stay on the row.
+        audit_extra = {**(audit_extra or {}), "requester_role": representation["requester_role"]}
     await audit_service.record(
         db,
         org_id=org_id,
@@ -207,12 +212,17 @@ async def classify_case(
     *,
     actor_user_id: uuid.UUID | None = None,
     override_type: str | None = None,
+    sla_overrides: dict[str, int] | None = None,
 ) -> DsrRequest:
     """Classify the request, deterministically where possible (§14).
 
     An override is how a human resolves an ambiguous request -- it is recorded as
     method='manual' so the audit trail distinguishes "the rules decided this" from
     "a person decided this".
+
+    `sla_overrides` (the organisation's per-type deadlines, migration 0065): when given, the due
+    date is reset from the type -- a grievance gets its own period, not the default 30 days. The
+    API always passes it; a caller that does not keeps the due date set at intake.
     """
     if override_type:
         chosen = request_classifier.coerce_model_type(override_type)
@@ -238,6 +248,10 @@ async def classify_case(
         request.classification_method = result.method
         evidence = result.evidence
 
+    before_due = request.due_at
+    deadline_changed = (
+        sla_overrides is not None and sla_service.apply_deadline(request, sla_overrides)
+    )
     await db.flush()
     await audit_service.record(
         db,
@@ -251,6 +265,10 @@ async def classify_case(
             "method": request.classification_method,
             "confidence": request.classification_confidence,
             "evidence": list(evidence),
+            **(
+                {"due_at_before": before_due.isoformat(), "due_at": request.due_at.isoformat()}
+                if deadline_changed else {}
+            ),
         },
     )
     if request.status == case.RECEIVED:

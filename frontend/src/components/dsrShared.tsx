@@ -99,21 +99,36 @@ export function CodePanel({
   challenge,
   expiresAt,
   emailed,
+  deliverTo,
   onDismiss,
 }: {
-  challenge: string;
+  /** Null when the code was emailed: the operator never sees an emailed code. */
+  challenge: string | null;
   expiresAt: string;
   emailed?: boolean;
+  deliverTo?: string | null;
   onDismiss: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   async function copy() {
+    if (!challenge) return;
     try {
       await navigator.clipboard.writeText(challenge);
       setCopied(true);
     } catch {
       setCopied(false);
     }
+  }
+  if (!challenge) {
+    return (
+      <section className="code-panel" aria-label="Verification code">
+        <p className="small muted">
+          The code was emailed{deliverTo ? ` to ${deliverTo}` : ""}. It is not shown here: ask the
+          person to enter the code they received. {expiryText(expiresAt)}
+        </p>
+        <button type="button" className="linkish" onClick={onDismiss}>Hide</button>
+      </section>
+    );
   }
   return (
     <section className="code-panel" aria-label="Verification code">

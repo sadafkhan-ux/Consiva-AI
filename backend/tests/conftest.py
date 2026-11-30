@@ -21,6 +21,9 @@ os.environ["CONSIVA_DISABLE_USAGE_DB"] = "1"
 # Whole-site scans require a verified domain unless a deployment turns that off in backend/.env; the tests assert the default, so a machine's own .env must not change them.
 os.environ["CONSENT_APP_REQUIRE_VERIFIED_DOMAIN"] = "true"
 os.environ.setdefault("SCANNER_TLS_ASSESSMENT", "false")     # the tests never open a connection to a real site
+# DSR email (app/agents/dsr/services/notification_service.py) reuses the alert mail server. A machine whose .env sets ALERT_SMTP_HOST must never have the
+# tests email a made-up requester; the tests that exercise sending switch it back on for themselves and replace the SMTP call.
+os.environ["DSR_MAIL_ENABLED"] = "false"
 os.environ.setdefault("CONSIVA_LLM_USAGE_LOG", os.path.join(__import__("tempfile").gettempdir(), "consiva-test-llm-usage.jsonl"))
 
 import pytest

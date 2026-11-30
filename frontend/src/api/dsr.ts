@@ -51,6 +51,117 @@ export interface DsrCase {
   sla: DsrSla;
   created_at: string | null;
   closed_at: string | null;
+  /** The DPDP Act provision this type is handled under (null for other/unclassified). */
+  legal_basis?: string | null;
+  /** Who is asking (migration 0064). "self" = the data principal. */
+  requester_role?: RequesterRole;
+  representative?: {
+    name: string | null;
+    email: string | null;
+    phone: string | null;
+    relationship: string | null;
+  } | null;
+  /** "not_required" for the principal; a representative's must be "verified" before any search. */
+  authority_status?: "not_required" | "pending" | "verified" | "rejected";
+  authority_method?: string | null;
+  /** A person's written outcome (grievance), quoted in the response letter. */
+  resolution_note?: string | null;
+}
+
+export type RequesterRole = "self" | "nominee" | "guardian" | "authorised_agent";
+
+export interface DsrNomination {
+  id: string;
+  status: "active" | "revoked" | "superseded";
+  principal_email: string | null;
+  principal_phone: string | null;
+  principal_reference: string | null;
+  nominee_name: string;
+  nominee_email: string | null;
+  nominee_phone: string | null;
+  nominee_relationship: string | null;
+  created_from_request_id: string | null;
+  created_at: string | null;
+  ended_at: string | null;
+}
+
+export interface DsrSlaPolicyRow {
+  request_type: string;
+  sla_days: number;
+  source: "default" | "organisation";
+  default_days: number;
+  legal_max_days: number | null;
+  legal_basis: string | null;
+}
+
+export interface DsrNotification {
+  id: string;
+  kind: "acknowledgement" | "verification_code" | "response";
+  channel: string;
+  recipient: string | null;
+  subject: string | null;
+  status: "sent" | "not_configured" | "failed";
+  reason: string | null;
+  response_id: string | null;
+  created_at: string | null;
+}
+
+export interface DsrDelivery {
+  status: "sent" | "not_configured" | "failed";
+  reason: string | null;
+  recipient: string | null;
+  notification_id: string;
+}
+
+export interface DsrProcessorTask {
+  id: string;
+  processor_name: string;
+  processor_role: string | null;
+  operation: "erase" | "correct";
+  data_shared: string[];
+  tables: string[];
+  status: "pending" | "notified" | "confirmed" | "not_applicable";
+  contact: string | null;
+  note: string | null;
+  notified_at: string | null;
+  confirmed_at: string | null;
+  updated_at: string | null;
+}
+
+export interface DsrProcessingActivity {
+  processing_activity: string;
+  source: string;
+  tables: string[];
+  purpose: string | null;
+  personal_data_categories: string[];
+  retention: string | null;
+  processors: Array<{
+    name: string;
+    role: string | null;
+    purpose: string | null;
+    data_shared: string[];
+    location: string | null;
+  }>;
+  other_recipients: string[];
+}
+
+export interface DsrStats {
+  total: number;
+  open: number;
+  closed: number;
+  completed: number;
+  partially_completed: number;
+  rejected: number;
+  cancelled: number;
+  overdue: number;
+  due_within_7_days: number;
+  sla_breached: number;
+  closed_on_time: number;
+  closed_late: number;
+  average_days_to_close: number | null;
+  by_status: Record<string, number>;
+  by_type: Record<string, number>;
+  window_days: number | null;
 }
 
 export interface DsrSearchRun {
@@ -215,11 +326,14 @@ export interface IdentityChallenge {
   verification_id: string;
   status: string;
   expires_at: string;
-  /** Returned exactly once. Stored only as a hash; never retrievable again. */
-  challenge: string;
+  /** Returned exactly once, and only when it was NOT emailed (no mail server, or the send
+   *  failed). When it was emailed it is null: the operator never sees it. */
+  challenge: string | null;
   delivery_note: string;
-  /** False today: no email provider is configured, so the operator passes the code on. */
+  /** True when the mail server accepted the code for the requester (or representative). */
   emailed?: boolean;
+  /** Who the code is for: the representative when someone acts for the principal. */
+  deliver_to?: string | null;
   max_attempts?: number;
 }
 
@@ -295,6 +409,12 @@ export const dsrApi = {
     requester_reference?: string | null;
     /** Required by the backend to open a second case while one is open for the same requester. */
     duplicate_override_reason?: string | null;
+    /** Someone asking for the data principal. The requester_* identifiers stay the principal's. */
+    requester_role?: RequesterRole;
+    representative_name?: string | null;
+    representative_email?: string | null;
+    representative_phone?: string | null;
+    representative_relationship?: string | null;
   }): Promise<DsrCase> {
     return request("/api/v1/dsr/requests", { method: "POST", body: JSON.stringify(payload) });
   },
@@ -394,11 +514,85 @@ export const dsrApi = {
   getResponse(id: string): Promise<DsrResponseDoc | null> {
     return request(`/api/v1/dsr/requests/${id}/response`);
   },
-  complete(id: string): Promise<DsrCase> {
+  /** Closes the case and emails the letter; `response_delivery` says whether the email went. */
+  complete(id: string): Promise<DsrCase & { response_delivery?: DsrDelivery }> {
     return request(`/api/v1/dsr/requests/${id}/complete`, { method: "POST" });
   },
   getAudit(id: string): Promise<DsrAuditEntry[]> {
     return request(`/api/v1/dsr/requests/${id}/audit`);
+  },
+
+  // Representatives, grievances, nominations (migration 0064)
+  decideAuthority(
+    id: string,
+    payload: { decision: "verified" | "rejected"; method?: string | null; reference?: string | null; note: string },
+  ): Promise<DsrCase> {
+    return request(`/api/v1/dsr/requests/${id}/authority`, { method: "POST", body: JSON.stringify(payload) });
+  },
+  resolve(id: string, note: string): Promise<DsrCase> {
+    return request(`/api/v1/dsr/requests/${id}/resolve`, { method: "POST", body: JSON.stringify({ note }) });
+  },
+  recordNomination(
+    id: string,
+    payload: {
+      action: "register" | "revoke";
+      nominee_name?: string | null;
+      nominee_email?: string | null;
+      nominee_phone?: string | null;
+      nominee_relationship?: string | null;
+      note?: string | null;
+    },
+  ): Promise<{ nomination: DsrNomination; case: DsrCase }> {
+    return request(`/api/v1/dsr/requests/${id}/nomination`, { method: "POST", body: JSON.stringify(payload) });
+  },
+  getNomination(id: string): Promise<DsrNomination | null> {
+    return request(`/api/v1/dsr/requests/${id}/nomination`);
+  },
+  listNominations(email?: string): Promise<DsrNomination[]> {
+    return request(`/api/v1/dsr/nominations${email ? `?email=${encodeURIComponent(email)}` : ""}`);
+  },
+
+  // Messages to the requester (migration 0066)
+  listNotifications(id: string): Promise<DsrNotification[]> {
+    return request(`/api/v1/dsr/requests/${id}/notifications`);
+  },
+  sendResponseAgain(id: string): Promise<DsrDelivery> {
+    return request(`/api/v1/dsr/requests/${id}/response/send`, { method: "POST" });
+  },
+
+  // Purposes, recipients and processor tasks (Agent 2's approved ROPA, read only; migration 0067)
+  getProcessingContext(id: string): Promise<{
+    activities: DsrProcessingActivity[];
+    undocumented: Array<{ source: string; table: string }>;
+  }> {
+    return request(`/api/v1/dsr/requests/${id}/processing-context`);
+  },
+  listProcessorTasks(id: string): Promise<DsrProcessorTask[]> {
+    return request(`/api/v1/dsr/requests/${id}/processor-tasks`);
+  },
+  updateProcessorTask(
+    id: string,
+    taskId: string,
+    payload: { status: "notified" | "confirmed" | "not_applicable"; contact?: string | null; note?: string | null },
+  ): Promise<DsrProcessorTask> {
+    return request(`/api/v1/dsr/requests/${id}/processor-tasks/${taskId}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Dashboard numbers and per-type deadlines (migration 0065)
+  getStats(days?: number): Promise<DsrStats> {
+    return request(`/api/v1/dsr/stats${days ? `?days=${days}` : ""}`);
+  },
+  getSlaPolicy(): Promise<DsrSlaPolicyRow[]> {
+    return request("/api/v1/dsr/config/sla");
+  },
+  setSlaPolicy(requestType: string, slaDays: number | null): Promise<DsrSlaPolicyRow[]> {
+    return request("/api/v1/dsr/config/sla", {
+      method: "PUT",
+      body: JSON.stringify({ request_type: requestType, sla_days: slaDays }),
+    });
   },
 
   // Config: view is open to any signed-in member; the PUT/DELETE below are

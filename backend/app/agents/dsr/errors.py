@@ -45,6 +45,16 @@ class IdentityFailedError(DsrError):
     code = case.ERR_IDENTITY_FAILED
 
 
+class AuthorityRequiredError(DsrError):
+    """The request comes from a representative (nominee, guardian, authorised agent) whose
+    entitlement to act for the data principal has not been verified -- or was rejected. Proving
+    WHO someone is does not prove they may see another person's data, so this is a second gate
+    beside identity, and like it a 403."""
+
+    status_code = 403
+    code = case.ERR_AUTHORITY_REQUIRED
+
+
 class IdentityLimitError(DsrError):
     """Too many verification challenges for this case or requester, or one was asked for
     too soon after a lockout. Without this, a locked-out case could be reset by simply

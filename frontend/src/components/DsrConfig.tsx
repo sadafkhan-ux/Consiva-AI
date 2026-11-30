@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   dsrApi,
   type DsrRetentionRule,
+  type DsrSlaPolicyRow,
   type DsrSourceAuthorization,
   type RetentionRuleInput,
   type SourceAuthorizationInput,
@@ -142,7 +143,82 @@ export function DsrConfig({ isAdmin, onOpenRopa }: { isAdmin: boolean; onOpenRop
         }}
         onError={setError}
       />
+
+      <DeadlineSection isAdmin={isAdmin} onSaved={setNotice} onError={setError} />
     </div>
+  );
+}
+
+/** Response deadline per request type (migration 0065). Loads on its own: a backend without the
+ *  endpoint simply shows nothing here, and the rest of the page is unaffected. */
+function DeadlineSection({
+  isAdmin,
+  onSaved,
+  onError,
+}: {
+  isAdmin: boolean;
+  onSaved: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [rows, setRows] = useState<DsrSlaPolicyRow[] | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let live = true;
+    dsrApi.getSlaPolicy().then((r) => { if (live) setRows(r); }).catch(() => { if (live) setRows(null); });
+    return () => { live = false; };
+  }, []);
+  if (!rows) return null;
+
+  async function save(requestType: string, days: number | null) {
+    try {
+      setRows(await dsrApi.setSlaPolicy(requestType, days));
+      setDrafts((d) => ({ ...d, [requestType]: "" }));
+      onSaved(days === null ? `${requestType}: back to the default deadline.` : `${requestType}: deadline set to ${days} days.`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Could not save the deadline.");
+    }
+  }
+
+  return (
+    <section className="card">
+      <h2>Response deadlines</h2>
+      <p className="small muted">
+        Days from receipt to answer, by request type. A case's due date is set when it is classified.
+        A grievance may not be set above 90 days (DPDP Rules 2025, Rule 14).
+      </p>
+      <table className="data">
+        <thead><tr><th>Request type</th><th>Days</th><th>Source</th><th>Legal limit</th>{isAdmin && <th />}</tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.request_type}>
+              <td>{r.request_type.replace(/_/g, " ")}</td>
+              <td>{r.sla_days}</td>
+              <td className="small muted">{r.source === "organisation" ? "set by you" : `default (${r.default_days})`}</td>
+              <td className="small muted">{r.legal_max_days ? `max ${r.legal_max_days}` : "—"}</td>
+              {isAdmin && (
+                <td>
+                  <input
+                    type="number" min={1} max={r.legal_max_days ?? 365} style={{ width: "5em" }}
+                    aria-label={`Days for ${r.request_type}`}
+                    value={drafts[r.request_type] ?? ""}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [r.request_type]: e.target.value }))}
+                  />
+                  <button
+                    disabled={!drafts[r.request_type]}
+                    onClick={() => void save(r.request_type, Number(drafts[r.request_type]))}
+                  >
+                    Set
+                  </button>
+                  {r.source === "organisation" && (
+                    <button className="linkish" onClick={() => void save(r.request_type, null)}>Reset</button>
+                  )}
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   );
 }
 

@@ -459,13 +459,13 @@ export function DsrEmailFirst({ initialCaseId = null, onCaseChange, onOpenConfig
             </button>
           </div>
           <p className="small muted">
-            No email provider is configured, so no email is sent: generate a code, then give it to the
-            requester yourself. Manual verification records who checked what.
+            Generate a code: it is emailed to the requester when a mail server is set up, otherwise
+            it is shown here once for you to pass on. Manual verification records who checked what.
           </p>
           {issued && (
             <CodePanel
               challenge={issued.challenge} expiresAt={issued.expires_at} emailed={issued.emailed}
-              onDismiss={() => setIssued(null)}
+              deliverTo={issued.deliver_to} onDismiss={() => setIssued(null)}
             />
           )}
           <CodeEntry enabled={codeReady} busy={busy} onSubmit={(c) => void submitCode(c)} />

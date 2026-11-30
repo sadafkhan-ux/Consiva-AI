@@ -87,6 +87,14 @@ _HINGLISH_CORRECT = (
 # Phrases that state an intent outright. Matched on a word-boundary regex over the
 # normalized text, so "erase my data" hits but "eraser" does not.
 _PHRASES: tuple[tuple[str, str], ...] = (
+    # Nomination (DPDP s.14): naming someone to exercise the person's rights after their death
+    # or incapacity. "Change my nominee" and "revoke my nomination" are nominations too (see
+    # _SUBSUMES), not a correction or a consent withdrawal.
+    (r"\bnominat(e|ed|ing|ion|ions)\b", case.NOMINATION),
+    (r"\bnominee(s)?\b", case.NOMINATION),
+    (r"(in (the )?(event|case) of|after|upon|on) my (death|demise|incapacity)", case.NOMINATION),
+    (r"\bif i (die|pass away|become incapacitated)\b", case.NOMINATION),
+    (r"(mere|meri) (baad|maut|mrityu)", case.NOMINATION),
     # Deletion / erasure.
     (r"delete (my|all my|any) (personal )?(data|information|details|account|records)", case.DELETION),
     (r"erase (my|all my|any) (personal )?(data|information|details|account|records)", case.DELETION),
@@ -99,6 +107,16 @@ _PHRASES: tuple[tuple[str, str], ...] = (
     (r"(is|are) (wrong|incorrect|outdated|out of date)", case.CORRECTION),
     (r"right to (rectification|correction)", case.CORRECTION),
     (r"should be (updated|corrected|changed)", case.CORRECTION),
+    # Completion (DPDP s.12: correction, COMPLETION and updating are one right). "My address is
+    # missing", "complete my profile", "add my missing date of birth".
+    (r"(complete|fill in|fill out) my (profile|details|record|records|information|data|account)", case.CORRECTION),
+    (
+        r"\bmy (address|name|phone|phone number|mobile number|email|email address|date of birth|"
+        r"details|information|record|records|profile) (is|are) (missing|incomplete|not complete)\b",
+        case.CORRECTION,
+    ),
+    (r"\badd (my|the) (missing )?(address|name|phone|number|email|date of birth|details|information)", case.CORRECTION),
+    (r"\bmissing (address|name|phone|number|email|date of birth|details|information)\b", case.CORRECTION),
     # Access.
     (r"(show|tell|send|give) me (what|all|a copy|the) ", case.ACCESS),
     (r"what (personal )?(data|information) do you (have|hold|store|keep)", case.ACCESS),
@@ -165,6 +183,9 @@ _KEYWORDS: dict[str, str] = {
     "revoke": case.WITHDRAW_CONSENT,
     "grievance": case.GRIEVANCE,
     "complaint": case.GRIEVANCE,
+    "nominee": case.NOMINATION,
+    "nominate": case.NOMINATION,
+    "nomination": case.NOMINATION,
 }
 
 _COMPILED_PHRASES = tuple((re.compile(pattern), rtype) for pattern, rtype in _PHRASES)
@@ -179,6 +200,11 @@ _SUBSUMES: dict[frozenset[str], str] = {
     frozenset({case.CORRECTION, case.ACCESS}): case.CORRECTION,
     frozenset({case.EXPORT, case.ACCESS}): case.EXPORT,
     frozenset({case.INFORMATION, case.ACCESS}): case.INFORMATION,
+    # "Revoke my nomination", "update my nominee", "show me my nominee": the nomination is the
+    # request; the other verb only says what to do with it.
+    frozenset({case.NOMINATION, case.WITHDRAW_CONSENT}): case.NOMINATION,
+    frozenset({case.NOMINATION, case.CORRECTION}): case.NOMINATION,
+    frozenset({case.NOMINATION, case.ACCESS}): case.NOMINATION,
 }
 
 # Subsumption above is only safe for ONE clause. "Download a copy of my data" is one

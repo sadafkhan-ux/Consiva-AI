@@ -112,7 +112,7 @@ describe("needsTypeSelection", () => {
   });
   it("only offers types the backend implements", () => {
     expect(REQUEST_TYPE_OPTIONS.map((o) => o.value).sort()).toEqual(
-      ["access", "correction", "deletion", "export", "grievance", "information", "withdraw_consent"],
+      ["access", "correction", "deletion", "export", "grievance", "information", "nomination", "withdraw_consent"],
     );
   });
 });

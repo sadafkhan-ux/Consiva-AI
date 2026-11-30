@@ -25,7 +25,22 @@ import {
   WhyDisabled,
 } from "./dsrShared";
 import {
+  AuthorityPanel,
+  MessagesTab,
+  NO_REPRESENTATIVE,
+  NominationPanel,
+  ProcessorsTab,
+  RepresentativeFields,
+  RepresentativeSummary,
+  ResolvePanel,
+  StatsStrip,
+  representativePayload,
+  representativeReady,
+  type RepresentativeInput,
+} from "./DsrCasePanels";
+import {
   REQUEST_TYPE_OPTIONS,
+  authorityPending,
   canDraftResponse,
   caseStatusLabel,
   formatDate,
@@ -59,7 +74,7 @@ import {
  * operator should see first, every time they open this screen.
  */
 
-type Tab = "evidence" | "plan" | "executions" | "response" | "audit";
+type Tab = "evidence" | "plan" | "executions" | "processors" | "response" | "messages" | "audit";
 
 // How often to re-poll the case list while one is still open/in-flight. Same
 // cadence as ROPA's run poll (RopaDashboard.tsx) -- fast enough to feel live,
@@ -126,6 +141,10 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
   const [email, setEmail] = useState("");
   // "" means let the system classify the words; a chosen type is recorded as a person's decision.
   const [requestType, setRequestType] = useState("");
+  const [representative, setRepresentative] = useState<RepresentativeInput>(NO_REPRESENTATIVE);
+  // Bumped after every change so the panels that load their own data (numbers, processors,
+  // messages) read it again.
+  const [refreshKey, setRefreshKey] = useState(0);
   const [duplicates, setDuplicates] = useState<ActiveCaseSummary[] | null>(null);
   const [issued, setIssued] = useState<IdentityChallenge | null>(null);
   const [showManual, setShowManual] = useState(false);
@@ -239,17 +258,27 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
 
   /** Every mutating action funnels through here so a failure always surfaces as a
    *  message and the case is always re-read from the backend afterwards. */
-  async function act(label: string, fn: () => Promise<unknown>) {
+  async function act(labelOrFn: string | ((out: unknown) => string), fn: () => Promise<unknown>) {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await fn();
-      setNotice(label);
+      const out = await fn();
+      const label = typeof labelOrFn === "function" ? labelOrFn(out) : labelOrFn;
+      // Closing a case emails the letter: say whether it went, not just that the case closed.
+      const delivery = (out as { response_delivery?: { status: string; reason: string | null } } | undefined)
+        ?.response_delivery;
+      setNotice(
+        delivery
+          ? `${label} ${delivery.status === "sent" ? "The letter was emailed." : `The letter was NOT emailed (${delivery.reason ?? delivery.status}).`}`
+          : label,
+      );
       if (selected) await loadCase(selected.id);
       await loadCases();
+      setRefreshKey((k) => k + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : `${label} failed.`);
+      const what = typeof labelOrFn === "string" ? labelOrFn : "The action";
+      setError(err instanceof Error ? err.message : `${what} failed.`);
     } finally {
       setBusy(false);
     }
@@ -257,7 +286,7 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
 
   async function createCase(e: React.FormEvent, overrideReason?: string) {
     e.preventDefault();
-    if (!rawRequest.trim() || !email.trim()) return;
+    if (!rawRequest.trim() || !email.trim() || !representativeReady(representative)) return;
     setBusy(true);
     setError(null);
     try {
@@ -271,6 +300,7 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
         raw_request: rawRequest.trim(),
         requester_email: email.trim(),
         ...(overrideReason ? { duplicate_override_reason: overrideReason } : {}),
+        ...representativePayload(representative),
       });
       let typeError: string | null = null;
       if (requestType) {
@@ -281,6 +311,8 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
       setRawRequest("");
       setEmail("");
       setRequestType("");
+      setRepresentative(NO_REPRESENTATIVE);
+      setRefreshKey((k) => k + 1);
       await loadCases();
       await loadCase(created.id);
       if (typeError) setError(`The case was opened, but its type could not be set: ${typeError}`);
@@ -327,12 +359,14 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
 
   const can = (status: string) => selected?.allowed_transitions.includes(status) ?? false;
   const identityOk = identityVerified(selected);
+  const needsAuthority = authorityPending(selected);
   const codeReady = issued !== null || selected?.identity_status === "in_progress";
   const drafting = selected ? canDraftResponse(selected, searchRuns) : false;
   // Why each unavailable action is unavailable, written out on the page.
   const reasons: string[] = [];
   if (selected && !selected.is_terminal) {
     if (!identityOk) reasons.push("Start search is off until the requester's identity is verified.");
+    else if (needsAuthority) reasons.push("Start search is off until the representative's authority to act is accepted.");
     else if (!can("searching")) reasons.push(`Start search is not available while the case is "${caseStatusLabel(selected)}".`);
     if (!can("executing")) reasons.push("Execute approved actions needs an approved plan.");
     if (!drafting) reasons.push("Generate response is off until the requester is verified and a search has finished.");
@@ -342,6 +376,7 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
 
   return (
     <div className="dsr">
+      <StatsStrip refreshKey={refreshKey} />
       <section className="card">
         <h2>New data subject request</h2>
         <SourceWarning status={sources} onOpenConfig={onOpenConfig} />
@@ -373,7 +408,11 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
               ))}
             </select>
           </label>
-          <button type="submit" disabled={busy || !rawRequest.trim() || !email.trim()}>
+          <RepresentativeFields value={representative} onChange={setRepresentative} />
+          <button
+            type="submit"
+            disabled={busy || !rawRequest.trim() || !email.trim() || !representativeReady(representative)}
+          >
             Create case
           </button>
         </form>
@@ -451,6 +490,8 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
                 <h2>{selected.reference}</h2>
                 <CaseId id={selected.id} />
                 <p className="muted">{selected.raw_request}</p>
+                {selected.legal_basis && <p className="small muted">{selected.legal_basis}</p>}
+                <RepresentativeSummary kase={selected} />
               </div>
               <div className="dsr-badges">
                 {/* One plain label. The stored status is in the tooltip; the portal's own name for
@@ -489,15 +530,55 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
               <TypeSelector busy={busy} onApply={(t) => void applyType(t)} />
             )}
 
+            {needsAuthority && identityOk && !selected.is_terminal && (
+              <AuthorityPanel
+                key={selected.id}
+                kase={selected}
+                busy={busy}
+                onDecide={(p) =>
+                  void act(
+                    p.decision === "verified" ? "Authority accepted." : "Authority rejected; the case is closed.",
+                    () => dsrApi.decideAuthority(selected.id, p),
+                  )
+                }
+              />
+            )}
+            {selected.request_type === "nomination" && identityOk && !needsAuthority
+              && !selected.is_terminal && selected.status !== "response_pending" && (
+              <NominationPanel
+                key={selected.id}
+                busy={busy}
+                onRecord={(p) =>
+                  void act(
+                    p.action === "register" ? "Nominee registered." : "Nomination revoked.",
+                    () => dsrApi.recordNomination(selected.id, p),
+                  )
+                }
+              />
+            )}
+            {selected.request_type === "grievance" && !selected.is_terminal
+              && selected.status !== "response_pending" && (
+              <ResolvePanel
+                key={selected.id}
+                busy={busy}
+                onResolve={(note) => void act("Outcome recorded.", () => dsrApi.resolve(selected.id, note))}
+              />
+            )}
+
             <div className="dsr-actions">
               <button
                 disabled={busy || identityOk}
                 onClick={() =>
-                  void act("Code generated. No email was sent -- give it to the requester.", async () => {
-                    // No email provider is configured, so the operator passes the code on. It is
-                    // shown inline (below), once -- never in a browser prompt.
-                    setIssued(await dsrApi.startChallenge(selected.id));
-                  })
+                  void act(
+                    (out) => (out as IdentityChallenge).delivery_note,
+                    async () => {
+                      // Emailed when a mail server is set up (and then never shown here); otherwise
+                      // shown inline (below), once, for the operator to pass on.
+                      const out = await dsrApi.startChallenge(selected.id);
+                      setIssued(out);
+                      return out;
+                    },
+                  )
                 }
               >
                 Generate code
@@ -510,7 +591,7 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
                 Verify manually
               </button>
               <button
-                disabled={busy || !identityOk || !can("searching")}
+                disabled={busy || !identityOk || needsAuthority || !can("searching")}
                 onClick={() => void act("Search queued.", () => dsrApi.startSearch(selected.id))}
               >
                 Start search
@@ -559,7 +640,7 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
                 {issued && (
                   <CodePanel
                     challenge={issued.challenge} expiresAt={issued.expires_at} emailed={issued.emailed}
-                    onDismiss={() => setIssued(null)}
+                    deliverTo={issued.deliver_to} onDismiss={() => setIssued(null)}
                   />
                 )}
                 <CodeEntry enabled={codeReady} busy={busy} onSubmit={(c) => void submitCode(c)} />
@@ -574,7 +655,7 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
             )}
 
             <div role="tablist" aria-label="Case details" className="tabs">
-              {(["evidence", "plan", "executions", "response", "audit"] as Tab[]).map((t) => (
+              {(["evidence", "plan", "executions", "processors", "response", "messages", "audit"] as Tab[]).map((t) => (
                 <button
                   key={t}
                   id={`case-tab-${t}`}
@@ -613,7 +694,33 @@ export function DsrDashboard({ initialCaseId = null, onCaseChange, onOpenConfig 
               />
             )}
             {tab === "executions" && <ExecutionsTab executions={executions} />}
+            {tab === "processors" && (
+              <ProcessorsTab
+                caseId={selected.id}
+                busy={busy}
+                refreshKey={refreshKey}
+                onUpdate={(taskId, p) =>
+                  void act("Processor updated. Draft the response again before closing.", () =>
+                    dsrApi.updateProcessorTask(selected.id, taskId, p),
+                  )
+                }
+              />
+            )}
             {tab === "response" && <ResponseTab response={response} />}
+            {tab === "messages" && (
+              <MessagesTab
+                caseId={selected.id}
+                refreshKey={refreshKey}
+                busy={busy}
+                canResend={selected.is_terminal && response?.status === "sent"}
+                onResend={() =>
+                  void act("Letter sent again.", async () => {
+                    const d = await dsrApi.sendResponseAgain(selected.id);
+                    if (d.status !== "sent") throw new Error(`The letter was not emailed: ${d.reason ?? d.status}`);
+                  })
+                }
+              />
+            )}
             {tab === "audit" && <AuditTab entries={audit} />}
             </div>
           </section>

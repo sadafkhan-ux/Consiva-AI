@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.dsr.errors import (
+    AuthorityRequiredError,
     CaseNotReadyError,
     IdentityFailedError,
     IdentityLimitError,
@@ -143,6 +144,10 @@ async def assert_identity_satisfied(
     verification = await dsr_repository.get_latest_identity_verification(db, request.id, request.org_id)
     status = effective_status(verification)
     if status in case.IDV_SATISFIED:
+        # Identity proves who is asking. When that is a representative, it does not prove they may
+        # see the principal's data, so the authority gate runs here too: every path that calls
+        # this gate (search, execution, the API's search route) gets both checks.
+        assert_authority_satisfied(request)
         return verification  # type: ignore[return-value]  -- IDV_SATISFIED implies non-None
     if status == case.IDV_FAILED:
         raise IdentityFailedError(
@@ -158,6 +163,45 @@ async def assert_identity_satisfied(
         f"Case {request.reference} has not completed identity verification "
         f"(status: {status}); no record may be searched until it does."
     )
+
+
+def is_representative(request) -> bool:
+    """The person asking is not the data principal (a nominee, guardian or authorised agent)."""
+    return (getattr(request, "requester_role", None) or case.ROLE_SELF) in case.REPRESENTATIVE_ROLES
+
+
+def authority_satisfied(request) -> bool:
+    """A request from the principal needs no authority; a representative's must be verified."""
+    if not is_representative(request):
+        return True
+    return getattr(request, "authority_status", None) == case.AUTHORITY_VERIFIED
+
+
+def assert_authority_satisfied(request) -> None:
+    """The second gate. Raises unless the person asking may act for the data principal."""
+    if authority_satisfied(request):
+        return
+    role = getattr(request, "requester_role", "")
+    if getattr(request, "authority_status", None) == case.AUTHORITY_REJECTED:
+        raise AuthorityRequiredError(
+            f"Case {request.reference}: a reviewer found that the {role.replace('_', ' ')} is not "
+            "entitled to act for the data principal. Nothing about the principal may be searched "
+            "or disclosed.",
+            code=case.ERR_AUTHORITY_REJECTED,
+        )
+    raise AuthorityRequiredError(
+        f"Case {request.reference} was made by a {role.replace('_', ' ')} on behalf of the data "
+        "principal. Verify their authority to act (POST /requests/{id}/authority) before anything "
+        "about the principal is searched or disclosed."
+    )
+
+
+def contact_email(request) -> str | None:
+    """Who a verification code (and the response) goes to: the representative when someone
+    is acting for the principal, otherwise the principal."""
+    if is_representative(request):
+        return getattr(request, "representative_email", None)
+    return request.requester_email
 
 
 async def _enforce_challenge_limits(
@@ -214,9 +258,10 @@ async def start_challenge(
     challenge means issuing a new one, which is the correct outcome. How many new ones a
     case or requester may have is limited, so asking again is not a way round a lockout.
     """
-    if not request.requester_email:
+    if not contact_email(request):
+        who = "representative" if is_representative(request) else "requester"
         raise CaseNotReadyError(
-            f"Case {request.reference} has no requester email; an email challenge "
+            f"Case {request.reference} has no {who} email; an email challenge "
             "cannot be issued. Use manual verification instead."
         )
     moment = now or datetime.now(UTC)

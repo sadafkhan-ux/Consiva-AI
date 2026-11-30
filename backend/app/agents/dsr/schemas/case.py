@@ -63,24 +63,45 @@ WITHDRAW_CONSENT = "withdraw_consent"
 # A complaint about how data was handled is not a lookup request; there is nothing to
 # search for and nothing to execute.
 GRIEVANCE = "grievance"
+# Nominating someone to exercise the principal's rights after their death or incapacity
+# (DPDP s.14, migration 0064). The nomination is a record the organisation keeps
+# (dsr_nominations); nothing in the customer's systems is searched for it.
+NOMINATION = "nomination"
 OTHER = "other"
 
 REQUEST_TYPES = frozenset({
     UNCLASSIFIED, ACCESS, CORRECTION, DELETION, EXPORT, INFORMATION,
-    WITHDRAW_CONSENT, GRIEVANCE, OTHER,
+    WITHDRAW_CONSENT, GRIEVANCE, NOMINATION, OTHER,
 })
 # The types the classifier may choose. `unclassified` is the pre-classification
 # default and is never a classification OUTCOME -- a classifier that cannot decide
 # returns `other` with low confidence, which routes to human review rather than
 # leaving the case looking unprocessed.
 CLASSIFIABLE_TYPES = frozenset({
-    ACCESS, CORRECTION, DELETION, EXPORT, INFORMATION, WITHDRAW_CONSENT, GRIEVANCE, OTHER,
+    ACCESS, CORRECTION, DELETION, EXPORT, INFORMATION, WITHDRAW_CONSENT, GRIEVANCE, NOMINATION, OTHER,
 })
 
 RequestType = Literal[
     "access", "correction", "deletion", "export", "information",
-    "withdraw_consent", "grievance", "other",
+    "withdraw_consent", "grievance", "nomination", "other",
 ]
+
+# The right each type is handled under, in the Digital Personal Data Protection Act, 2023. Shown
+# with every case so a reviewer and a portal use the Act's own terms. Sections 11-14 are scheduled
+# to commence on 13 May 2027 (DPDP Rules 2025); until then these are the provisions the request is
+# prepared against, not obligations already in force.
+LEGAL_BASIS = {
+    ACCESS: "DPDP Act 2023, s.11: right to access information about personal data",
+    # Portability is not a separate right under the DPDP Act: a request for a copy or an export is
+    # handled as an access request.
+    EXPORT: "DPDP Act 2023, s.11: access (a copy of the data; portability is not a separate right under the Act)",
+    INFORMATION: "DPDP Act 2023, s.11(1): processing activities, and who the data was shared with",
+    CORRECTION: "DPDP Act 2023, s.12(1)-(2): correction, completion and updating",
+    DELETION: "DPDP Act 2023, s.12(3): erasure, unless retention is needed for the purpose or by law",
+    GRIEVANCE: "DPDP Act 2023, s.13: grievance redressal (DPDP Rules 2025, Rule 14: within 90 days)",
+    NOMINATION: "DPDP Act 2023, s.14: right to nominate",
+    WITHDRAW_CONSENT: "DPDP Act 2023, s.6(4): withdrawal of consent",
+}
 
 # Below this a classification is a guess, and a guess must not start a search of someone's
 # records. Deterministic phrase matches are 0.95 and keyword matches 0.75, so only an
@@ -89,7 +110,50 @@ MIN_CONFIDENCE_TO_SEARCH = 0.5
 
 # Types whose handling is a human's from the start: nothing in the customer's systems is
 # searched on their behalf automatically.
-HUMAN_TRIAGE_TYPES = frozenset({GRIEVANCE})
+HUMAN_TRIAGE_TYPES = frozenset({GRIEVANCE, NOMINATION})
+
+# Types a person resolves by writing the outcome (POST /requests/{id}/resolve), after which the
+# case goes to its response. A nomination is resolved by registering or revoking it instead.
+PERSON_RESOLVED_TYPES = frozenset({GRIEVANCE})
+
+# ── Who is asking (migration 0064) ───────────────────────────────────────────────
+ROLE_SELF = "self"
+ROLE_NOMINEE = "nominee"                    # s.14: after the principal's death or incapacity
+ROLE_GUARDIAN = "guardian"                  # parent / lawful guardian of a child or a person with a disability
+ROLE_AUTHORISED_AGENT = "authorised_agent"  # someone the principal authorised in writing
+REQUESTER_ROLES = frozenset({ROLE_SELF, ROLE_NOMINEE, ROLE_GUARDIAN, ROLE_AUTHORISED_AGENT})
+REPRESENTATIVE_ROLES = REQUESTER_ROLES - {ROLE_SELF}
+
+AUTHORITY_NOT_REQUIRED = "not_required"
+AUTHORITY_PENDING = "pending"
+AUTHORITY_VERIFIED = "verified"
+AUTHORITY_REJECTED = "rejected"
+AUTHORITY_STATUSES = frozenset({
+    AUTHORITY_NOT_REQUIRED, AUTHORITY_PENDING, AUTHORITY_VERIFIED, AUTHORITY_REJECTED,
+})
+
+# What a reviewer checked to accept that a representative may act. Each role accepts only the
+# kinds of proof that can establish it.
+AUTHORITY_METHODS = {
+    "nomination_record": "Registered nomination on file, with proof of death or incapacity",
+    "death_certificate": "Death certificate of the data principal",
+    "incapacity_certificate": "Medical or legal proof of the principal's incapacity",
+    "birth_certificate": "Birth certificate or school record showing the parent",
+    "guardianship_order": "Court order or legal document naming the guardian",
+    "power_of_attorney": "Power of attorney or registered authorisation",
+    "authorisation_letter": "Signed authorisation letter from the data principal",
+    "other": "Other (explained in the note)",
+}
+AUTHORITY_METHODS_BY_ROLE = {
+    ROLE_NOMINEE: frozenset({"nomination_record", "death_certificate", "incapacity_certificate"}),
+    ROLE_GUARDIAN: frozenset({"birth_certificate", "guardianship_order", "other"}),
+    ROLE_AUTHORISED_AGENT: frozenset({"power_of_attorney", "authorisation_letter", "other"}),
+}
+
+# ── Nominations (s.14) ───────────────────────────────────────────────────────────
+NOMINATION_ACTIVE = "active"
+NOMINATION_REVOKED = "revoked"
+NOMINATION_SUPERSEDED = "superseded"
 
 # Types that change data at the source, and therefore always require an approved
 # action plan before anything is executed.
@@ -181,13 +245,17 @@ ERR_SLA_BREACH = "SLA_BREACH"
 # Push evidence (§ push-evidence addendum): a POST /requests/{id}/evidence body
 # exceeded a documented limit (tables, rows per table, total rows, payload bytes).
 ERR_EVIDENCE_TOO_LARGE = "EVIDENCE_TOO_LARGE"
+# A representative (nominee, guardian, authorised agent) has not been shown to be entitled to
+# act for the data principal, or a reviewer found they are not.
+ERR_AUTHORITY_REQUIRED = "AUTHORITY_REQUIRED"
+ERR_AUTHORITY_REJECTED = "AUTHORITY_REJECTED"
 
 ERROR_CODES = frozenset({
     ERR_IDENTITY_REQUIRED, ERR_IDENTITY_FAILED, ERR_SOURCE_NOT_AUTHORIZED,
     ERR_CONNECTOR_UNAVAILABLE, ERR_CONNECTOR_TIMEOUT, ERR_SEARCH_FAILED, ERR_NO_MATCH,
     ERR_MULTIPLE_MATCHES, ERR_POLICY_REVIEW_REQUIRED, ERR_APPROVAL_REQUIRED,
     ERR_ACTION_BLOCKED, ERR_ACTION_FAILED, ERR_ACTION_PARTIAL, ERR_VERIFICATION_FAILED,
-    ERR_SLA_BREACH, ERR_EVIDENCE_TOO_LARGE,
+    ERR_SLA_BREACH, ERR_EVIDENCE_TOO_LARGE, ERR_AUTHORITY_REQUIRED, ERR_AUTHORITY_REJECTED,
 })
 
 # ── Audit actions (§35) ──────────────────────────────────────────────────────────
@@ -219,6 +287,11 @@ AUDIT_ESCALATED = "dsr.escalated"
 AUDIT_PARTIALLY_COMPLETED = "dsr.partially_completed"
 AUDIT_STATUS_CHANGED = "dsr.status_changed"
 AUDIT_SLA_BREACHED = "dsr.sla_breached"
+AUDIT_AUTHORITY_VERIFIED = "dsr.authority_verified"
+AUDIT_AUTHORITY_REJECTED = "dsr.authority_rejected"
+AUDIT_NOMINATION_REGISTERED = "dsr.nomination_registered"
+AUDIT_NOMINATION_REVOKED = "dsr.nomination_revoked"
+AUDIT_RESOLVED_BY_PERSON = "dsr.resolved_by_person"
 
 # ── Push evidence (Consiva-run search posted back to the agent) ─────────────────
 AUDIT_EVIDENCE_PUSHED = "dsr.evidence_pushed"

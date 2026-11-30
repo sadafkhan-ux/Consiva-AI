@@ -874,6 +874,105 @@ class DsrRequest(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Migration 0064: who is asking and on whose authority. 'self' (the default, and every older
+    # row) needs no authority check; a nominee, guardian or authorised agent must have
+    # authority_status 'verified' before anything about the principal is searched.
+    requester_role: Mapped[str] = mapped_column(String, nullable=False, default="self")
+    representative_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    representative_email: Mapped[str | None] = mapped_column(String, nullable=True)
+    representative_phone: Mapped[str | None] = mapped_column(String, nullable=True)
+    representative_relationship: Mapped[str | None] = mapped_column(String, nullable=True)
+    authority_status: Mapped[str] = mapped_column(String, nullable=False, default="not_required")
+    authority_method: Mapped[str | None] = mapped_column(String, nullable=True)
+    authority_reference: Mapped[str | None] = mapped_column(String, nullable=True)
+    authority_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    authority_verified_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    authority_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A person's written outcome for a case handled by a person (a grievance, a nomination),
+    # written for the requester and quoted in the response.
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class DsrNomination(Base):
+    """A principal's nominee under DPDP s.14 (migration 0064). One active row per principal;
+    a newer nomination supersedes the older one and a revocation ends it. Never deleted."""
+
+    __tablename__ = "dsr_nominations"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    principal_email: Mapped[str | None] = mapped_column(String, nullable=True)
+    principal_phone: Mapped[str | None] = mapped_column(String, nullable=True)
+    principal_reference: Mapped[str | None] = mapped_column(String, nullable=True)
+    nominee_name: Mapped[str] = mapped_column(String, nullable=False)
+    nominee_email: Mapped[str | None] = mapped_column(String, nullable=True)
+    nominee_phone: Mapped[str | None] = mapped_column(String, nullable=True)
+    nominee_relationship: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="active")
+    created_from_request_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("dsr_requests.id"), nullable=True)
+    ended_by_request_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("dsr_requests.id"), nullable=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DsrProcessorTask(Base):
+    """A processor that must also erase or correct the requester's data (migration 0067)."""
+
+    __tablename__ = "dsr_processor_tasks"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("dsr_requests.id"), nullable=False, index=True)
+    processor_name: Mapped[str] = mapped_column(String, nullable=False)
+    processor_role: Mapped[str | None] = mapped_column(String, nullable=True)
+    operation: Mapped[str] = mapped_column(String, nullable=False)
+    data_shared: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    tables: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    ropa_record_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
+    contact: Mapped[str | None] = mapped_column(String, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DsrNotification(Base):
+    """One attempt to message the requester (migration 0066). Never holds a verification code or
+    a letter's text: the code is only a hash elsewhere, and the letter is on dsr_responses."""
+
+    __tablename__ = "dsr_notifications"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    request_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("dsr_requests.id"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    channel: Mapped[str] = mapped_column(String, nullable=False, default="email")
+    recipient: Mapped[str | None] = mapped_column(String, nullable=True)
+    subject: Mapped[str | None] = mapped_column(String, nullable=True)
+    response_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("dsr_responses.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DsrSlaSetting(Base):
+    """An organisation's own response deadline for one request type (migration 0065). Absent =
+    the default in sla_service.DEFAULT_SLA_DAYS_BY_TYPE."""
+
+    __tablename__ = "dsr_sla_settings"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    request_type: Mapped[str] = mapped_column(String, nullable=False)
+    sla_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class DsrIdentityVerification(Base):

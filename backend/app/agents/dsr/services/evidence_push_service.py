@@ -113,6 +113,8 @@ async def assert_case_accepts_push(db: AsyncSession, request: DsrRequest) -> Non
             f"case {request.reference} has not completed identity verification "
             f"(status: {status}); evidence may not be pushed until it does"
         )
+    # A representative's case: the principal's records may only arrive once their authority is verified.
+    identity_service.assert_authority_satisfied(request)
 
 
 def assert_subject_matches_case(request: DsrRequest, subject: PushedSubject) -> None:

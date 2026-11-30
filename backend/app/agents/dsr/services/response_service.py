@@ -30,7 +30,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.dsr.errors import CaseNotReadyError, IdentityRequiredError
 from app.agents.dsr.rules import constraints as rules
 from app.agents.dsr.schemas import case
-from app.agents.dsr.services import identity_service
+from app.agents.dsr.services import (
+    identity_service,
+    processing_context_service,
+    processor_coordination_service,
+)
 from app.db.models import DsrRequest, DsrResponse
 from app.db.repositories import dsr_repository
 from app.services import audit_service
@@ -38,6 +42,10 @@ from app.services import audit_service
 # A search run in one of these states finished and says something true about the source. A run
 # that is pending, running or failed says nothing about whether data is held.
 SEARCH_FINISHED_STATUSES = frozenset({"completed", "no_match", "multiple_matches"})
+
+# Requests answered by telling the person what is held (and, by s.11(1), how it is used and who
+# receives it).
+DISCLOSING_TYPES = frozenset({case.ACCESS, case.EXPORT, case.INFORMATION})
 
 
 async def assert_ready_to_draft(db: AsyncSession, request: DsrRequest) -> None:
@@ -50,6 +58,8 @@ async def assert_ready_to_draft(db: AsyncSession, request: DsrRequest) -> None:
     says so instead of reporting a search.
     """
     if request.request_type == case.GRIEVANCE:
+        # Always draftable: before a person records the outcome the letter is an acknowledgement,
+        # after it (POST /requests/{id}/resolve) the letter reports the outcome.
         return
     verification = await dsr_repository.get_latest_identity_verification(db, request.id, request.org_id)
     if not identity_service.is_satisfied(verification):
@@ -58,6 +68,16 @@ async def assert_ready_to_draft(db: AsyncSession, request: DsrRequest) -> None:
             "search has been run and a response cannot say what was or was not found. "
             "Verify the requester, run the search, then draft the response."
         )
+    # A representative's letter discloses the principal's data, so their authority must be verified.
+    identity_service.assert_authority_satisfied(request)
+    if request.request_type == case.NOMINATION:
+        # Nothing is searched for a nomination; the letter reports the nomination recorded.
+        if await dsr_repository.get_nomination_for_request(db, request.id, request.org_id) is None:
+            raise CaseNotReadyError(
+                f"Case {request.reference} is a nomination that has not been registered or revoked "
+                "yet. Record it (POST /requests/{id}/nomination) before drafting the response."
+            )
+        return
     runs = await dsr_repository.list_search_runs(db, request.id, request.org_id)
     if not any(r.status in SEARCH_FINISHED_STATUSES for r in runs):
         if not runs:
@@ -86,8 +106,30 @@ async def build_response(
         await dsr_repository.list_actions(db, plan.id, request.org_id) if plan else []
     )
 
+    nomination = (
+        await dsr_repository.get_nomination_for_request(db, request.id, request.org_id)
+        if request.request_type == case.NOMINATION else None
+    )
+    # s.11(1): an access answer says how the data is used and who receives it, from the
+    # organisation's approved processing records (Agent 2's ROPA, read only).
+    processing = (
+        await processing_context_service.context_for_case(db, request, evidence)
+        if evidence and request.request_type in DISCLOSING_TYPES else None
+    )
+    # An erasure or correction passed on to the processors who received the data (migration 0067).
+    processor_tasks = (
+        await processor_coordination_service.generate_tasks(db, request, actor_user_id=actor_user_id)
+        if request.request_type in case.MUTATING_TYPES else []
+    )
     facts = _collect_facts(evidence, runs, executions, actions)
-    body = _compose(request, evidence, runs, executions, actions)
+    facts.extend(_case_facts(request, nomination))
+    if processing is not None:
+        facts.extend(processing_context_service.facts(processing))
+    facts.extend(processor_coordination_service.facts(processor_tasks))
+    body = _compose(
+        request, evidence, runs, executions, actions, nomination=nomination, processing=processing,
+        processor_tasks=processor_tasks,
+    )
 
     version = await dsr_repository.next_response_version(db, request.id, request.org_id)
     response = await dsr_repository.create_response(
@@ -166,7 +208,41 @@ def _collect_facts(evidence, runs, executions, actions) -> list[dict]:
     return facts
 
 
-def _compose(request: DsrRequest, evidence, runs, executions, actions) -> str:
+_ROLE_WORDS = {
+    case.ROLE_NOMINEE: "nominee",
+    case.ROLE_GUARDIAN: "parent or lawful guardian",
+    case.ROLE_AUTHORISED_AGENT: "authorised representative",
+}
+
+
+def _case_facts(request: DsrRequest, nomination) -> list[dict]:
+    """The facts that come from the case itself rather than from a search: who it was answered
+    to, a person's recorded outcome, and the nomination registered or revoked."""
+    facts: list[dict] = []
+    role = getattr(request, "requester_role", None) or case.ROLE_SELF
+    if role != case.ROLE_SELF:
+        facts.append({
+            "type": "representative",
+            "role": role,
+            "authority_status": getattr(request, "authority_status", None),
+            "authority_method": getattr(request, "authority_method", None),
+        })
+    if (getattr(request, "resolution_note", None) or "").strip():
+        facts.append({"type": "resolution", "note": request.resolution_note.strip()})
+    if nomination is not None:
+        facts.append({
+            "type": "nomination",
+            "status": nomination.status,
+            "nominee_name": nomination.nominee_name,
+            "nomination_id": str(nomination.id),
+        })
+    return facts
+
+
+def _compose(
+    request: DsrRequest, evidence, runs, executions, actions, *, nomination=None, processing=None,
+    processor_tasks=(),
+) -> str:
     """Deterministic prose. Assembled from counts and reasons, never generated."""
     lines = [
         f"Reference: {request.reference}",
@@ -174,13 +250,54 @@ def _compose(request: DsrRequest, evidence, runs, executions, actions) -> str:
         f"Received: {request.received_at.date().isoformat() if request.received_at else 'unknown'}",
         "",
     ]
+    role = getattr(request, "requester_role", None) or case.ROLE_SELF
+    if role != case.ROLE_SELF:
+        name = getattr(request, "representative_name", None) or "the representative"
+        lines.append(
+            f"This response is addressed to {name}, who made this request as the data principal's "
+            f"{_ROLE_WORDS.get(role, role)}. Their authority to act was checked before any of the "
+            "principal's data was searched."
+        )
+        lines.append("")
 
     if request.request_type == case.GRIEVANCE:
         # A complaint is read by a person; no search is run for it, so none is reported.
-        lines.append(
-            "We have received your complaint. A member of our team will review it and "
-            "respond to you directly."
-        )
+        note = (getattr(request, "resolution_note", None) or "").strip()
+        if not note:
+            lines.append(
+                "We have received your complaint. A member of our team will review it and "
+                "respond to you directly."
+            )
+        else:
+            lines.append("We have received and reviewed your complaint.")
+            lines.append("")
+            lines.append("Outcome of our review:")
+            lines.append(note)
+            lines.append("")
+            lines.append(
+                "If you are not satisfied with this outcome, you may raise the matter with the "
+                "Data Protection Board of India."
+            )
+        lines.append("No search of your data was performed for this request, and no data was changed.")
+        return "\n".join(lines)
+
+    if request.request_type == case.NOMINATION:
+        if nomination is not None and nomination.status == case.NOMINATION_ACTIVE:
+            lines.append(
+                f"We have recorded {nomination.nominee_name} as your nominee. In the event of your "
+                "death or incapacity, they may exercise your rights over your personal data with "
+                "us, after we check their identity and the proof of that event."
+            )
+            lines.append("Any nomination you made with us before this one no longer applies.")
+        elif nomination is not None:
+            lines.append(
+                "We have revoked your nomination. No one is now recorded as your nominee with us."
+            )
+        note = (getattr(request, "resolution_note", None) or "").strip()
+        if note:
+            lines.append("")
+            lines.append(note)
+        lines.append("")
         lines.append("No search of your data was performed for this request, and no data was changed.")
         return "\n".join(lines)
 
@@ -228,9 +345,11 @@ def _compose(request: DsrRequest, evidence, runs, executions, actions) -> str:
         detail = f" holding: {', '.join(columns)}" if columns else ""
         lines.append(f"  - {count} record(s) in {source}/{table}{detail}")
 
-    if request.request_type in (case.ACCESS, case.EXPORT, case.INFORMATION):
+    if request.request_type in DISCLOSING_TYPES:
         lines.append("")
         lines.append("The data held in those records is attached to this response.")
+        if processing is not None:
+            lines.extend(processing_context_service.letter_lines(processing))
 
     # Only a verified MUTATING action changed anything. A disclose is executed and
     # verified like any other action, with rows_affected=0, so selecting on
@@ -255,6 +374,7 @@ def _compose(request: DsrRequest, evidence, runs, executions, actions) -> str:
             f"We {verb} {total_rows} record(s) as requested, and confirmed the change by "
             "re-reading each record afterwards."
         )
+        lines.extend(processor_coordination_service.letter_lines(processor_tasks))
 
     if blocked:
         lines.append("")

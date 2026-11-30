@@ -29,10 +29,14 @@ from app.db.models import (
     DsrEvidencePush,
     DsrExecution,
     DsrIdentityVerification,
+    DsrNomination,
+    DsrNotification,
+    DsrProcessorTask,
     DsrRequest,
     DsrResponse,
     DsrRetentionRule,
     DsrSearchRun,
+    DsrSlaSetting,
     DsrSourceAuthorization,
 )
 
@@ -51,16 +55,216 @@ async def create_request(
     requester_reference: str | None = None,
     idempotency_key: str | None = None,
     created_by_user_id: uuid.UUID | None = None,
+    **representation,
 ) -> DsrRequest:
+    # `representation`: requester_role, representative_* and authority_status (migration 0064);
+    # absent = the principal themself.
     row = DsrRequest(
         org_id=org_id, reference=reference, raw_request=raw_request, due_at=due_at,
         requester_email=requester_email, requester_phone=requester_phone,
         requester_reference=requester_reference, idempotency_key=idempotency_key,
         created_by_user_id=created_by_user_id,
+        **representation,
     )
     db.add(row)
     await db.flush()
     return row
+
+
+# ── Purposes and recipients, read from Agent 2's approved ROPA (read-only) ────────
+
+async def list_approved_ropa_records(
+    db: AsyncSession, org_id: uuid.UUID, source_names: list[str],
+) -> list:
+    """The organisation's APPROVED processing records for these sources. Read only: the DSR agent
+    never writes to ROPA. Only approved records count -- a draft is not yet a statement the
+    organisation stands behind, and a data principal must not be told it as fact."""
+    if not source_names:
+        return []
+    from app.db.models import RopaRecordRow
+    result = await db.execute(
+        select(RopaRecordRow).where(
+            RopaRecordRow.org_id == org_id,
+            RopaRecordRow.source_name.in_(sorted(set(source_names))),
+            RopaRecordRow.status == "approved",
+        ).order_by(RopaRecordRow.processing_activity, RopaRecordRow.version.desc())
+    )
+    return list(result.scalars().all())
+
+
+# ── Statistics ───────────────────────────────────────────────────────────────────
+
+async def case_rows_for_stats(
+    db: AsyncSession, org_id: uuid.UUID, *, since: datetime | None = None,
+) -> list[tuple]:
+    """(status, request_type, received_at, due_at, closed_at, sla_breached) for this org's cases --
+    only the columns the statistics need, never a requester's details."""
+    query = select(
+        DsrRequest.status, DsrRequest.request_type, DsrRequest.received_at, DsrRequest.due_at,
+        DsrRequest.closed_at, DsrRequest.sla_breached,
+    ).where(DsrRequest.org_id == org_id)
+    if since is not None:
+        query = query.where(DsrRequest.received_at >= since)
+    result = await db.execute(query)
+    return [tuple(r) for r in result.all()]
+
+
+# ── Processor tasks (migration 0067) ─────────────────────────────────────────────
+
+async def list_processor_tasks(
+    db: AsyncSession, request_id: uuid.UUID, org_id: uuid.UUID,
+) -> list[DsrProcessorTask]:
+    result = await db.execute(
+        select(DsrProcessorTask)
+        .where(DsrProcessorTask.request_id == request_id, DsrProcessorTask.org_id == org_id)
+        .order_by(DsrProcessorTask.created_at, DsrProcessorTask.processor_name)
+    )
+    return list(result.scalars().all())
+
+
+async def add_processor_task(db: AsyncSession, *, org_id: uuid.UUID, **fields) -> DsrProcessorTask:
+    row = DsrProcessorTask(org_id=org_id, **fields)
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def get_processor_task(
+    db: AsyncSession, task_id: uuid.UUID, request_id: uuid.UUID, org_id: uuid.UUID,
+) -> DsrProcessorTask | None:
+    result = await db.execute(
+        select(DsrProcessorTask).where(
+            DsrProcessorTask.id == task_id, DsrProcessorTask.request_id == request_id,
+            DsrProcessorTask.org_id == org_id,
+        )
+    )
+    return result.scalars().first()
+
+
+# ── Messages to the requester (migration 0066) ───────────────────────────────────
+
+async def record_notification(db: AsyncSession, *, org_id: uuid.UUID, **fields) -> DsrNotification:
+    row = DsrNotification(org_id=org_id, **fields)
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def list_notifications(
+    db: AsyncSession, request_id: uuid.UUID, org_id: uuid.UUID,
+) -> list[DsrNotification]:
+    result = await db.execute(
+        select(DsrNotification)
+        .where(DsrNotification.request_id == request_id, DsrNotification.org_id == org_id)
+        .order_by(DsrNotification.created_at)
+    )
+    return list(result.scalars().all())
+
+
+async def get_organization_name(db: AsyncSession, org_id: uuid.UUID) -> str | None:
+    """The organisation's name, for the messages sent in its name."""
+    from app.db.models import Organization
+    result = await db.execute(select(Organization.name).where(Organization.id == org_id))
+    return result.scalar_one_or_none()
+
+
+# ── Response deadlines per request type (migration 0065) ─────────────────────────
+
+async def get_sla_overrides(db: AsyncSession, org_id: uuid.UUID) -> dict[str, int]:
+    """{request_type: days} for the types this organisation has set; the rest use the defaults."""
+    result = await db.execute(select(DsrSlaSetting).where(DsrSlaSetting.org_id == org_id))
+    return {row.request_type: row.sla_days for row in result.scalars().all()}
+
+
+async def upsert_sla_setting(
+    db: AsyncSession, *, org_id: uuid.UUID, request_type: str, sla_days: int | None,
+    updated_by_user_id: uuid.UUID | None,
+) -> None:
+    """Set one type's deadline, or (sla_days None) remove it so the default applies again."""
+    result = await db.execute(
+        select(DsrSlaSetting).where(DsrSlaSetting.org_id == org_id, DsrSlaSetting.request_type == request_type)
+    )
+    row = result.scalars().first()
+    if sla_days is None:
+        if row is not None:
+            await db.delete(row)
+            await db.flush()
+        return
+    if row is None:
+        db.add(DsrSlaSetting(org_id=org_id, request_type=request_type, sla_days=sla_days,
+                             updated_by_user_id=updated_by_user_id))
+    else:
+        row.sla_days = sla_days
+        row.updated_by_user_id = updated_by_user_id
+        row.updated_at = datetime.now(UTC)
+    await db.flush()
+
+
+# ── Nominations (s.14, migration 0064) ───────────────────────────────────────────
+
+def _principal_filter(email: str | None, phone: str | None, reference: str | None):
+    """Rows naming the same principal by any identifier the case carries."""
+    clauses = []
+    if email:
+        clauses.append(func.lower(DsrNomination.principal_email) == email.strip().lower())
+    if phone:
+        clauses.append(DsrNomination.principal_phone == phone.strip())
+    if reference:
+        clauses.append(DsrNomination.principal_reference == reference.strip())
+    return or_(*clauses) if clauses else None
+
+
+async def list_active_nominations(
+    db: AsyncSession, org_id: uuid.UUID, *, email: str | None, phone: str | None, reference: str | None,
+) -> list[DsrNomination]:
+    match = _principal_filter(email, phone, reference)
+    if match is None:
+        return []
+    result = await db.execute(
+        select(DsrNomination)
+        .where(DsrNomination.org_id == org_id, DsrNomination.status == "active", match)
+        .order_by(DsrNomination.created_at.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def create_nomination(db: AsyncSession, *, org_id: uuid.UUID, **fields) -> DsrNomination:
+    row = DsrNomination(org_id=org_id, **fields)
+    db.add(row)
+    await db.flush()
+    return row
+
+
+async def get_nomination_for_request(
+    db: AsyncSession, request_id: uuid.UUID, org_id: uuid.UUID,
+) -> DsrNomination | None:
+    """The nomination this case registered, or else the one it revoked. A registration that
+    superseded an older nomination also 'ended' that older row, so the created row wins."""
+    created = await db.execute(
+        select(DsrNomination).where(
+            DsrNomination.org_id == org_id, DsrNomination.created_from_request_id == request_id,
+        ).order_by(DsrNomination.created_at.desc()).limit(1)
+    )
+    row = created.scalars().first()
+    if row is not None:
+        return row
+    revoked = await db.execute(
+        select(DsrNomination).where(
+            DsrNomination.org_id == org_id, DsrNomination.ended_by_request_id == request_id,
+            DsrNomination.status == "revoked",
+        ).order_by(DsrNomination.ended_at.desc()).limit(1)
+    )
+    return revoked.scalars().first()
+
+
+async def list_nominations(
+    db: AsyncSession, org_id: uuid.UUID, *, email: str | None = None, limit: int = 100,
+) -> list[DsrNomination]:
+    query = select(DsrNomination).where(DsrNomination.org_id == org_id)
+    if email:
+        query = query.where(func.lower(DsrNomination.principal_email) == email.strip().lower())
+    result = await db.execute(query.order_by(DsrNomination.created_at.desc()).limit(limit))
+    return list(result.scalars().all())
 
 
 async def get_request(db: AsyncSession, request_id: uuid.UUID, org_id: uuid.UUID) -> DsrRequest | None:

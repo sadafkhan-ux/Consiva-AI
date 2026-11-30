@@ -16,7 +16,7 @@ did not report (§33).
 
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, Query, Request, status
@@ -48,8 +48,12 @@ from app.agents.dsr.services import (
     evidence_push_service,
     identity_service,
     lifecycle,
+    notification_service,
     outcome_service,
     planning_service,
+    processing_context_service,
+    processor_coordination_service,
+    representation_service,
     response_service,
     sla_service,
 )
@@ -77,6 +81,14 @@ class DsrCreate(BaseModel):
     # portal, which has its own request ids) is not subject to this: its key already says which
     # request it is.
     duplicate_override_reason: str | None = Field(default=None, max_length=500)
+    # Who is asking (migration 0064). Omitted = the data principal themself, exactly as before.
+    # The requester_* identifiers above are always the PRINCIPAL's (they are what is searched);
+    # the representative_* fields are the person acting for them, who is verified and answered.
+    requester_role: str | None = Field(default=None, max_length=40)
+    representative_name: str | None = Field(default=None, max_length=200)
+    representative_email: str | None = Field(default=None, max_length=320)
+    representative_phone: str | None = Field(default=None, max_length=40)
+    representative_relationship: str | None = Field(default=None, max_length=100)
 
     @field_validator("requester_email")
     @classmethod
@@ -120,6 +132,32 @@ class VerifyIdentity(BaseModel):
 
 class ClassifyRequest(BaseModel):
     override_type: str | None = Field(default=None, max_length=40)
+
+
+class AuthorityDecision(BaseModel):
+    """A reviewer's decision on whether a representative may act for the data principal."""
+
+    decision: str = Field(pattern="^(verified|rejected)$")
+    method: str | None = Field(default=None, max_length=40)
+    reference: str | None = Field(default=None, max_length=200)
+    note: str = Field(min_length=1, max_length=2000)
+
+
+class ResolveByPerson(BaseModel):
+    """A person's outcome for a grievance, written for the requester."""
+
+    note: str = Field(min_length=1, max_length=5000)
+
+
+class NominationIn(BaseModel):
+    """Register (or revoke) the data principal's nominee (DPDP s.14)."""
+
+    action: str = Field(pattern="^(register|revoke)$")
+    nominee_name: str | None = Field(default=None, max_length=200)
+    nominee_email: str | None = Field(default=None, max_length=320)
+    nominee_phone: str | None = Field(default=None, max_length=40)
+    nominee_relationship: str | None = Field(default=None, max_length=100)
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class SourceAuthorizationIn(BaseModel):
@@ -241,6 +279,8 @@ def _case_response(request, *, identity_status: str | None = None) -> dict:
         )[1],
         "retryable": lifecycle.failure_is_retryable(request.status, request.error_code),
         "request_type": request.request_type,
+        # The DPDP Act provision this type is handled under (None for other/unclassified).
+        "legal_basis": case_vocab.LEGAL_BASIS.get(request.request_type),
         "classification_method": request.classification_method,
         "classification_confidence": request.classification_confidence,
         "raw_request": request.raw_request,
@@ -250,6 +290,20 @@ def _case_response(request, *, identity_status: str | None = None) -> dict:
         "error_code": request.error_code,
         "error_detail": request.error_detail,
         "identity_status": identity_status,
+        # Who is asking (migration 0064). 'self' and 'not_required' for every case the principal opened.
+        "requester_role": getattr(request, "requester_role", None) or case_vocab.ROLE_SELF,
+        "representative": (
+            {
+                "name": request.representative_name,
+                "email": request.representative_email,
+                "phone": request.representative_phone,
+                "relationship": request.representative_relationship,
+            }
+            if identity_service.is_representative(request) else None
+        ),
+        "authority_status": getattr(request, "authority_status", None) or case_vocab.AUTHORITY_NOT_REQUIRED,
+        "authority_method": getattr(request, "authority_method", None),
+        "resolution_note": getattr(request, "resolution_note", None),
         "allowed_transitions": sorted(lifecycle.allowed_transitions(request.status)),
         "is_terminal": lifecycle.is_terminal(request.status),
         "sla": sla_service.sla_view(request),
@@ -290,6 +344,13 @@ async def create_request(
                 "duplicate_override_reason": reason,
                 "duplicate_of": [c.reference for c in open_cases[:5]],
             }
+    representation = representation_service.representation_fields(
+        role=payload.requester_role,
+        name=payload.representative_name,
+        email=payload.representative_email,
+        phone=payload.representative_phone,
+        relationship=payload.representative_relationship,
+    )
     request, is_new = await case_service.create_case(
         db,
         org_id=org_id,
@@ -300,11 +361,25 @@ async def create_request(
         idempotency_key=payload.idempotency_key,
         created_by_user_id=uuid.UUID(user.user_id),
         audit_extra=audit_extra,
+        representation=representation if representation["requester_role"] != case_vocab.ROLE_SELF else None,
     )
     if is_new:
         # Classify immediately: it reads only the requester's own words, so it is not
         # behind the identity gate, and a classified case is one a reviewer can triage.
-        await case_service.classify_case(db, request, actor_user_id=uuid.UUID(user.user_id))
+        # The due date is then set from the type (a grievance gets its own period).
+        await case_service.classify_case(
+            db, request, actor_user_id=uuid.UUID(user.user_id),
+            sla_overrides=await dsr_repository.get_sla_overrides(db, org_id),
+        )
+        if notification_service.acknowledgement_enabled():
+            # The reference and due date only; nothing about the person's data before verification.
+            subject, body = notification_service.ack_message(
+                request, await notification_service.organization_name(db, org_id),
+            )
+            await notification_service.notify(
+                db, request, kind=notification_service.KIND_ACK, subject=subject, body=body,
+                actor_user_id=uuid.UUID(user.user_id),
+            )
     await db.commit()
     return await _case_with_identity(db, request)
 
@@ -325,6 +400,21 @@ async def list_requests(
         _case_response(r, identity_status=identity_service.effective_status(verifications.get(r.id)))
         for r in rows
     ]
+
+
+@router.get("/stats")
+async def dsr_statistics(
+    days: int | None = Query(default=None, ge=1, le=3650),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Totals for the dashboard: open, closed, overdue, due this week, SLA breaches, closed on time
+    or late, average days to close, and counts by status and by request type. `days` limits it to
+    cases received in the last N days. Counts only -- no requester details."""
+    org_id = uuid.UUID(user.org_id)
+    since = datetime.now(UTC) - timedelta(days=days) if days else None
+    rows = await dsr_repository.case_rows_for_stats(db, org_id, since=since)
+    return {**sla_service.statistics(rows), "window_days": days}
 
 
 # Declared before /requests/{request_id} so "active" is never read as a case id.
@@ -366,7 +456,8 @@ async def classify(
 ) -> dict:
     request = await case_service.get_case_or_raise(db, request_id, uuid.UUID(user.org_id))
     await case_service.classify_case(
-        db, request, actor_user_id=uuid.UUID(user.user_id), override_type=payload.override_type
+        db, request, actor_user_id=uuid.UUID(user.user_id), override_type=payload.override_type,
+        sla_overrides=await dsr_repository.get_sla_overrides(db, request.org_id),
     )
     await db.commit()
     return await _case_with_identity(db, request)
@@ -413,19 +504,34 @@ async def start_identity_challenge(
         entity_id=request.id,
         after={"method": "email_challenge", "expires_at": verification.expires_at.isoformat()},
     )
+    # Email the code to the requester (or representative). When the mail server accepts it, the
+    # operator is NOT shown the code: a code an operator can read is one an operator could use.
+    # With no mail server, or a failed send, the code is shown once to the operator as before.
+    subject, body = notification_service.code_message(
+        request, challenge, int(identity_service.CHALLENGE_TTL.total_seconds() // 60),
+        await notification_service.organization_name(db, request.org_id),
+    )
+    delivery = await notification_service.notify(
+        db, request, kind=notification_service.KIND_CODE, subject=subject, body=body,
+        actor_user_id=uuid.UUID(user.user_id),
+    )
+    emailed = delivery["status"] == notification_service.SENT
+    who = "representative" if identity_service.is_representative(request) else "requester"
     await db.commit()
     return {
         "verification_id": str(verification.id),
         "status": verification.status,
         "expires_at": verification.expires_at.isoformat(),
-        "challenge": challenge,
+        "challenge": None if emailed else challenge,
         "max_attempts": verification.max_attempts,
-        # No email was sent, and the response says so. The code is shown once, to the signed-in
-        # operator, to pass to the requester.
-        "emailed": False,
+        "emailed": emailed,
+        # Who the code is for: the representative when someone is acting for the principal.
+        "deliver_to": identity_service.contact_email(request),
         "delivery_note": (
-            "No email was sent: no outbound email provider is configured. Give this code to the "
-            "requester yourself; it is stored only as a hash and cannot be shown again."
+            f"The code was emailed to the {who} at {delivery['recipient']}. It is not shown here."
+            if emailed else
+            f"No email was sent ({delivery['reason']}). Give this code to the {who} yourself; "
+            "it is stored only as a hash and cannot be shown again."
         ),
     }
 
@@ -471,6 +577,91 @@ async def verify_identity(
         ),
         "case": await _case_with_identity(db, request),
     }
+
+
+# ── Representatives, grievances and nominations (DPDP s.13, s.14; migration 0064) ──
+
+@router.post("/requests/{request_id}/authority")
+async def decide_authority(
+    request_id: uuid.UUID,
+    payload: AuthorityDecision,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Accept or reject a representative's authority to act for the data principal. Until it is
+    accepted nothing about the principal is searched, pushed or disclosed; a rejection closes the
+    case as REJECTED."""
+    request = await case_service.get_case_or_raise(db, request_id, uuid.UUID(user.org_id))
+    await representation_service.decide_authority(
+        db, request, reviewer_user_id=uuid.UUID(user.user_id), decision=payload.decision,
+        method=payload.method, reference=payload.reference, note=payload.note,
+    )
+    await db.commit()
+    return await _case_with_identity(db, request)
+
+
+@router.post("/requests/{request_id}/resolve")
+async def resolve_case_by_person(
+    request_id: uuid.UUID,
+    payload: ResolveByPerson,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Record a person's outcome for a grievance (written for the requester, quoted in the
+    response) and move the case on to its response."""
+    request = await case_service.get_case_or_raise(db, request_id, uuid.UUID(user.org_id))
+    await representation_service.resolve_by_person(
+        db, request, reviewer_user_id=uuid.UUID(user.user_id), note=payload.note,
+    )
+    await db.commit()
+    return await _case_with_identity(db, request)
+
+
+@router.post("/requests/{request_id}/nomination", status_code=status.HTTP_201_CREATED)
+async def record_nomination(
+    request_id: uuid.UUID,
+    payload: NominationIn,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Register or revoke the data principal's nominee (DPDP s.14) on a verified nomination request,
+    then move the case on to its response."""
+    request = await case_service.get_case_or_raise(db, request_id, uuid.UUID(user.org_id))
+    row = await representation_service.record_nomination(
+        db, request, reviewer_user_id=uuid.UUID(user.user_id), action=payload.action,
+        nominee_name=payload.nominee_name, nominee_email=payload.nominee_email,
+        nominee_phone=payload.nominee_phone, nominee_relationship=payload.nominee_relationship,
+        note=payload.note,
+    )
+    await db.commit()
+    return {
+        "nomination": representation_service.nomination_view(row),
+        "case": await _case_with_identity(db, request),
+    }
+
+
+@router.get("/requests/{request_id}/nomination")
+async def get_case_nomination(
+    request_id: uuid.UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict | None:
+    org_id = uuid.UUID(user.org_id)
+    request = await case_service.get_case_or_raise(db, request_id, org_id)
+    row = await dsr_repository.get_nomination_for_request(db, request.id, org_id)
+    return representation_service.nomination_view(row) if row else None
+
+
+@router.get("/nominations")
+async def list_nominations(
+    email: str | None = Query(default=None, max_length=320),
+    limit: int = Query(default=100, ge=1, le=500),
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """The organisation's nominations (active and historical), optionally for one principal email."""
+    rows = await dsr_repository.list_nominations(db, uuid.UUID(user.org_id), email=email, limit=limit)
+    return [representation_service.nomination_view(r) for r in rows]
 
 
 # ── Search ───────────────────────────────────────────────────────────────────────
@@ -1173,6 +1364,25 @@ async def complete_case(
             f"case {request.reference} still has {len(unresolved)} approved action(s) with "
             "no recorded outcome; execute them (or report their result) before completing"
         )
+    # An erasure or correction is not finished while a processor holding the same data has not even
+    # been told (migration 0067). Generating is idempotent, so a task nobody created yet still counts.
+    tasks = await processor_coordination_service.generate_tasks(
+        db, request, actor_user_id=uuid.UUID(user.user_id),
+    )
+    untold = processor_coordination_service.pending(tasks)
+    if untold:
+        raise CaseNotReadyError(
+            f"case {request.reference}: these processors received the data and have not been asked "
+            f"to act yet: {', '.join(t.processor_name for t in untold)}. Record that each was told "
+            "(or why it does not apply) under Processor tasks, then draft the response again."
+        )
+    if tasks and response.created_at is not None and any(
+        (t.updated_at or t.created_at) and (t.updated_at or t.created_at) > response.created_at for t in tasks
+    ):
+        raise CaseNotReadyError(
+            f"case {request.reference}: processor tasks changed after the response was drafted. "
+            "Draft the response again so the letter says what was actually done."
+        )
     response.status = "sent"
     response.sent_at = datetime.now(UTC)
     response.approved_by_user_id = uuid.UUID(user.user_id)
@@ -1223,8 +1433,116 @@ async def complete_case(
             entity_id=request.id, after={"pushes_purged": purged},
         )
 
+    # Deliver the letter. A send that did not happen is reported, not hidden, and does not undo
+    # the completion: the letter can be sent again (POST /response/send) or delivered by hand.
+    delivery = await _email_response(db, request, response, uuid.UUID(user.user_id))
     await db.commit()
-    return await _case_with_identity(db, request)
+    return {**await _case_with_identity(db, request), "response_delivery": delivery}
+
+
+async def _email_response(db: AsyncSession, request, response, actor: uuid.UUID) -> dict:
+    subject, body = notification_service.response_message(
+        request, response.body_text, await notification_service.organization_name(db, request.org_id),
+    )
+    return await notification_service.notify(
+        db, request, kind=notification_service.KIND_RESPONSE, subject=subject, body=body,
+        actor_user_id=actor, response_id=response.id,
+    )
+
+
+class ProcessorTaskUpdate(BaseModel):
+    status: str = Field(pattern="^(notified|confirmed|not_applicable)$")
+    contact: str | None = Field(default=None, max_length=320)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+@router.get("/requests/{request_id}/processor-tasks")
+async def list_processor_tasks(
+    request_id: uuid.UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """The processors that must also erase or correct the requester's data. Missing tasks are
+    created first (idempotent), from verified changes and the approved processing records."""
+    request = await case_service.get_case_or_raise(db, request_id, uuid.UUID(user.org_id))
+    tasks = await processor_coordination_service.generate_tasks(
+        db, request, actor_user_id=uuid.UUID(user.user_id),
+    )
+    await db.commit()
+    return [processor_coordination_service.task_view(t) for t in tasks]
+
+
+@router.post("/requests/{request_id}/processor-tasks/{task_id}")
+async def update_processor_task(
+    request_id: uuid.UUID,
+    task_id: uuid.UUID,
+    payload: ProcessorTaskUpdate,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Record that a processor was told, confirmed it acted, or does not apply -- with the evidence."""
+    request = await case_service.get_case_or_raise(db, request_id, uuid.UUID(user.org_id))
+    task = await processor_coordination_service.update_task(
+        db, request, task_id, status=payload.status, contact=payload.contact, note=payload.note,
+        actor_user_id=uuid.UUID(user.user_id),
+    )
+    await db.commit()
+    return processor_coordination_service.task_view(task)
+
+
+@router.get("/requests/{request_id}/processing-context")
+async def get_processing_context(
+    request_id: uuid.UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """For a reviewer, before the letter is drafted: which approved processing records explain the
+    tables the requester's data was found in (purpose, retention, who receives it), and which
+    tables no approved record covers yet. Read-only; reads Agent 2's approved ROPA."""
+    org_id = uuid.UUID(user.org_id)
+    request = await case_service.get_case_or_raise(db, request_id, org_id)
+    identity_service.assert_authority_satisfied(request)
+    evidence = await dsr_repository.list_evidence(db, request.id, org_id)
+    context = await processing_context_service.context_for_case(db, request, evidence)
+    return {
+        "activities": context["activities"],
+        "undocumented": [{"source": s, "table": t} for s, t in context["undocumented"]],
+    }
+
+
+@router.post("/requests/{request_id}/response/send")
+async def send_response_again(
+    request_id: uuid.UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Email the latest response letter again (after a failed send, or once a mail server is set).
+    Only for a closed case: an open case's letter is still being prepared and is sent on completion."""
+    org_id = uuid.UUID(user.org_id)
+    request = await case_service.get_case_or_raise(db, request_id, org_id)
+    if not lifecycle.is_terminal(request.status):
+        raise CaseNotReadyError(
+            f"case {request.reference} is still open; its letter is emailed when the case is completed"
+        )
+    response = await dsr_repository.get_latest_response(db, request.id, org_id)
+    if response is None or response.status != "sent":
+        raise CaseNotReadyError(f"case {request.reference} has no completed response to send")
+    delivery = await _email_response(db, request, response, uuid.UUID(user.user_id))
+    await db.commit()
+    return delivery
+
+
+@router.get("/requests/{request_id}/notifications")
+async def list_case_notifications(
+    request_id: uuid.UUID,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """Every message this case tried to send to the requester, and what happened to each."""
+    org_id = uuid.UUID(user.org_id)
+    request = await case_service.get_case_or_raise(db, request_id, org_id)
+    rows = await dsr_repository.list_notifications(db, request.id, org_id)
+    return [notification_service.notification_view(r) for r in rows]
 
 
 # ── Configuration: authorized sources and retention rules ────────────────────────
@@ -1442,6 +1760,53 @@ async def revoke_source(
     )
     await db.commit()
     return {"source_name": source.name, "enabled": False, "allow_execution": False}
+
+
+class SlaSettingIn(BaseModel):
+    """One request type's response deadline. `sla_days: null` returns the type to the default."""
+
+    request_type: str = Field(min_length=1, max_length=40)
+    sla_days: int | None = Field(default=None, ge=1, le=365)
+
+
+@router.get("/config/sla")
+async def get_sla_policy(
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """Every request type's deadline as it stands for this organisation: its days, whether that is
+    the default or the organisation's own, and the legal ceiling where the law sets one."""
+    return sla_service.policy_view(await dsr_repository.get_sla_overrides(db, uuid.UUID(user.org_id)))
+
+
+@router.put("/config/sla")
+async def set_sla_policy(
+    payload: SlaSettingIn,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """Set (or reset) one request type's deadline. Admin only; audited. Applies to cases classified
+    from now on -- an open case keeps the due date it was given."""
+    _require_admin(user)
+    org_id = uuid.UUID(user.org_id)
+    if payload.sla_days is not None:
+        sla_service.validate_days(payload.request_type, payload.sla_days)
+    elif payload.request_type not in case_vocab.CLASSIFIABLE_TYPES:
+        raise CaseNotReadyError(f"{payload.request_type!r} is not a DSR request type")
+    before = await dsr_repository.get_sla_overrides(db, org_id)
+    await dsr_repository.upsert_sla_setting(
+        db, org_id=org_id, request_type=payload.request_type, sla_days=payload.sla_days,
+        updated_by_user_id=uuid.UUID(user.user_id),
+    )
+    await audit_service.record(
+        db, org_id=org_id, actor_user_id=uuid.UUID(user.user_id),
+        # An organisation-level setting: the organisation is the entity it belongs to.
+        action="dsr.sla_setting_changed", entity_type="dsr_sla_setting", entity_id=org_id,
+        before={"request_type": payload.request_type, "sla_days": before.get(payload.request_type)},
+        after={"request_type": payload.request_type, "sla_days": payload.sla_days},
+    )
+    await db.commit()
+    return sla_service.policy_view(await dsr_repository.get_sla_overrides(db, org_id))
 
 
 @router.get("/config/retention")

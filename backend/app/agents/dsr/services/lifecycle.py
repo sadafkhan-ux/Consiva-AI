@@ -273,10 +273,21 @@ def plain_status(
 ) -> tuple[str, str | None]:
     """(what happened, what to do next) in plain words, for people who should not have to
     read a status code. A grievance waiting for review says why no search was run."""
+    if error_code == case.ERR_AUTHORITY_REJECTED:
+        return (
+            "The person who made this request was found not to be entitled to act for the data principal.",
+            None,
+        )
+    if status == case.REVIEW_REQUIRED and request_type == case.NOMINATION:
+        return (
+            "This is a nomination: the requester wants to name (or change, or revoke) the person who "
+            "may exercise their rights after their death or incapacity. No search is run for it.",
+            "Record the nominee (or the revocation), then generate the response.",
+        )
     if status == case.REVIEW_REQUIRED and request_type in case.HUMAN_TRIAGE_TYPES:
         return (
             "This is a complaint, not a request to look up or change data, so no search was run.",
-            "A team member should read it and respond to the requester directly.",
+            "A team member should read it, record the outcome, then generate the response.",
         )
     if (
         status == case.REVIEW_REQUIRED
@@ -299,6 +310,11 @@ def needs_human_triage(request_type: str, confidence: float | None, method: str 
     for a person -- unless a person already set the type (method "manual"), which is the
     decision this check exists to obtain.
     """
+    if request_type == case.NOMINATION:
+        return (
+            "this is a nomination, which a person records (POST /requests/{id}/nomination) rather "
+            "than a data search"
+        )
     if request_type in case.HUMAN_TRIAGE_TYPES:
         return "this is a grievance, which is handled by a person rather than by a data search"
     if method != "manual" and (confidence is None or confidence < case.MIN_CONFIDENCE_TO_SEARCH):

@@ -53,6 +53,9 @@ export function searchState(
  *  is off rather than being pressed and refused. The backend still enforces it. */
 export function canDraftResponse(kase: DsrCase, runs: DsrSearchRun[]): boolean {
   if (kase.request_type === "grievance") return true;
+  if (authorityPending(kase)) return false;
+  // A nomination has no search: its letter reports the nomination, recorded at "response pending".
+  if (kase.request_type === "nomination") return identityVerified(kase) && kase.status === "response_pending";
   return identityVerified(kase) && runs.some((r) => SEARCH_FINISHED.has(r.status));
 }
 
@@ -67,11 +70,48 @@ export const REQUEST_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: "access", label: "Access — see what data is held" },
   { value: "export", label: "Export — a copy of their data" },
   { value: "information", label: "Information — how their data is used" },
-  { value: "correction", label: "Correction — fix their data" },
+  { value: "correction", label: "Correction — fix, complete or update their data" },
   { value: "deletion", label: "Deletion — erase their data" },
   { value: "withdraw_consent", label: "Withdraw consent" },
   { value: "grievance", label: "Grievance — a complaint" },
+  { value: "nomination", label: "Nomination — name who acts for them after death or incapacity" },
 ];
+
+/** Who is asking. Anyone but "self" must prove their authority before anything is searched. */
+export const REQUESTER_ROLE_OPTIONS: { value: string; label: string }[] = [
+  { value: "self", label: "The person themself" },
+  { value: "guardian", label: "Parent or lawful guardian" },
+  { value: "nominee", label: "Nominee (after death or incapacity)" },
+  { value: "authorised_agent", label: "Authorised agent" },
+];
+
+export function requesterRoleLabel(role: string | null | undefined): string {
+  return REQUESTER_ROLE_OPTIONS.find((o) => o.value === (role ?? "self"))?.label ?? String(role);
+}
+
+/** The proof each role may be accepted on. Mirrors case.AUTHORITY_METHODS_BY_ROLE; the backend enforces it. */
+export const AUTHORITY_METHODS: Record<string, { value: string; label: string }[]> = {
+  nominee: [
+    { value: "death_certificate", label: "Death certificate of the principal" },
+    { value: "incapacity_certificate", label: "Proof of the principal's incapacity" },
+    { value: "nomination_record", label: "Registered nomination, with proof of death or incapacity" },
+  ],
+  guardian: [
+    { value: "birth_certificate", label: "Birth certificate / school record naming the parent" },
+    { value: "guardianship_order", label: "Court order or legal document naming the guardian" },
+    { value: "other", label: "Other (explain in the note)" },
+  ],
+  authorised_agent: [
+    { value: "power_of_attorney", label: "Power of attorney" },
+    { value: "authorisation_letter", label: "Signed authorisation letter from the principal" },
+    { value: "other", label: "Other (explain in the note)" },
+  ],
+};
+
+/** True when someone is acting for the principal and their authority is not yet accepted. */
+export function authorityPending(kase: Pick<DsrCase, "requester_role" | "authority_status"> | null | undefined): boolean {
+  return !!kase && (kase.requester_role ?? "self") !== "self" && kase.authority_status !== "verified";
+}
 
 export function requestTypeLabel(type: string): string {
   const found = REQUEST_TYPE_OPTIONS.find((o) => o.value === type);
@@ -122,6 +162,7 @@ export function caseStatusLabel(
 ): string {
   if (kase.status === "review_required") {
     if (kase.request_type === "grievance") return "Complaint — a person needs to respond";
+    if (kase.request_type === "nomination") return "Nomination — record the nominee";
     if (needsTypeSelection(kase)) return "Needs review — request type unclear";
     return "Needs review";
   }

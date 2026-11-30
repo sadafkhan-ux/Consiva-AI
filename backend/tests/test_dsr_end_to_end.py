@@ -276,6 +276,56 @@ def _install(monkeypatch, w: World):
         rows = [r for r in w.responses if r.request_id == request_id]
         return rows[-1] if rows else None
 
+    w.sla_overrides = {}
+
+    async def get_sla_overrides(db, org_id):
+        return dict(w.sla_overrides)
+
+    w.notifications = []
+
+    async def record_notification(db, *, org_id, **fields):
+        row = SimpleNamespace(id=uuid.uuid4(), org_id=org_id, created_at=NOW, **fields)
+        w.notifications.append(row)
+        return row
+
+    async def list_notifications(db, request_id, org_id):
+        return [n for n in w.notifications if n.request_id == request_id and n.org_id == org_id]
+
+    async def get_organization_name(db, org_id):
+        return "Test Org"
+
+    w.ropa_records = []
+
+    w.processor_tasks = []
+
+    async def list_processor_tasks(db, request_id, org_id):
+        return [t for t in w.processor_tasks if t.request_id == request_id and t.org_id == org_id]
+
+    async def add_processor_task(db, *, org_id, **fields):
+        row = SimpleNamespace(id=uuid.uuid4(), org_id=org_id, created_at=NOW, updated_at=NOW,
+                              contact=None, note=None, notified_at=None, confirmed_at=None,
+                              decided_by_user_id=None, **fields)
+        w.processor_tasks.append(row)
+        return row
+
+    async def get_processor_task(db, task_id, request_id, org_id):
+        return next((t for t in w.processor_tasks
+                     if t.id == task_id and t.request_id == request_id and t.org_id == org_id), None)
+
+    async def list_approved_ropa_records(db, org_id, source_names):
+        return [r for r in w.ropa_records if r.org_id == org_id and r.source_name in source_names
+                and r.status == "approved"]
+
+    # No mail server in tests, whatever the machine's .env says: nothing is ever really emailed.
+    w.mail_outbox = []
+
+    async def no_mail(recipient, subject, body):
+        w.mail_outbox.append({"to": recipient, "subject": subject, "body": body})
+        return "not_configured", "No mail server is set (ALERT_SMTP_HOST), so no email can be sent."
+
+    from app.agents.dsr.services import notification_service
+    monkeypatch.setattr(notification_service, "deliver", no_mail)
+
     for name, fn in [
         ("create_request", create_request), ("get_request", get_request),
         ("find_request_by_idempotency_key", find_by_key),
@@ -298,6 +348,14 @@ def _install(monkeypatch, w: World):
         ("claim_execution", claim_execution), ("list_executions", list_executions),
         ("next_response_version", next_response_version), ("create_response", create_response),
         ("get_latest_response", get_latest_response),
+        ("get_sla_overrides", get_sla_overrides),
+        ("record_notification", record_notification),
+        ("list_notifications", list_notifications),
+        ("get_organization_name", get_organization_name),
+        ("list_approved_ropa_records", list_approved_ropa_records),
+        ("list_processor_tasks", list_processor_tasks),
+        ("add_processor_task", add_processor_task),
+        ("get_processor_task", get_processor_task),
     ]:
         monkeypatch.setattr(repo, name, fn)
 

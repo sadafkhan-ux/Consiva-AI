@@ -1008,3 +1008,17 @@ button.kpi:hover, button.kpi:focus-visible { box-shadow: var(--shadow-lift); tra
 .retention { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; margin-top: 6px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (prefers-reduced-motion: reduce) { .kpi, .kpi-bar > span, .history-row { transition: none; } button.kpi:hover { transform: none; } }
+
+/* DSR: dashboard totals, the per-case panels (authority, nomination, complaint outcome) and the
+   processor task row form -- 30 Nov 2026. */
+.dsr-stats { display: flex; flex-wrap: wrap; gap: 16px; }
+.dsr-stat { display: flex; flex-direction: column; min-width: 90px; }
+.dsr-stat-value { font-size: 20px; font-weight: 600; font-family: var(--font-display); }
+.dsr-subpanel { margin: 12px 0; display: flex; flex-direction: column; gap: 8px; }
+.dsr-subpanel h3 { margin-top: 0; }
+.dsr-subpanel label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.dsr-subpanel input, .dsr-subpanel textarea, .dsr-subpanel select {
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.dsr-subpanel .dsr-actions { margin: 4px 0 0; }
+.dsr-inline-form { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.dsr-inline-form input { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 12px; }

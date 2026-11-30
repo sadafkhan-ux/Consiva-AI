@@ -52,10 +52,13 @@ subject to this: the key already says which request it is.
 
 ### Identity verification
 
-* `POST /requests/{id}/identity/challenge` generates a code, shown once, in the form `K7QM-4TXR-9BWD`
-  (letters and digits without look-alikes; case, spaces and dashes are ignored when it is typed back).
-  **No email is sent** -- the response says `"emailed": false`, and whoever called it passes the code
-  on. Only a hash is stored.
+* `POST /requests/{id}/identity/challenge` generates a code in the form `K7QM-4TXR-9BWD` (letters and
+  digits without look-alikes; case, spaces and dashes are ignored when it is typed back). It is valid
+  for 24 hours. When a mail server is configured (see *Messages to the requester*) it is **emailed**
+  to `deliver_to` -- the requester, or the representative when someone acts for them -- and the
+  response says `"emailed": true` with `"challenge": null`: an emailed code is never shown to the
+  caller. Otherwise `"emailed": false`, the code is returned once, and the caller passes it on;
+  `delivery_note` says why it was not emailed. Only a hash is stored.
 * Limits, so that asking again is no way round a lockout (`429` when exceeded; every refusal is
   recorded on the case's audit trail as `dsr.identity_challenge_refused`):
   3 codes per case in total; 60 seconds between codes; 15 minutes after a code is locked by wrong
@@ -73,7 +76,56 @@ subject to this: the key already says which request it is.
 `POST /requests/{id}/response` is refused until the requester's identity is verified (`403`) and at
 least one search has finished (`409`) -- a letter that says "we searched" or "we found nothing" is
 a statement about a search, so there must have been one. A complaint (`grievance`) is the exception:
-nothing is searched for it and its letter says so.
+nothing is searched for it and its letter says so. A `nomination` is answered once it is recorded.
+
+An `access`, `export` or `information` letter also says how the data is used and who receives it
+(DPDP s.11(1)): purpose, kinds of data, retention and each processor, taken from the organisation's
+**approved** ROPA records only. A table no approved record covers is reported as undocumented,
+never filled in by guess. `GET /requests/{id}/processing-context` shows the same thing to a reviewer.
+
+## Rights added on 30 Nov 2026 (all additive)
+
+Every case response now also carries `legal_basis` (the DPDP provision the type is handled under),
+`requester_role`, `representative`, `authority_status`, `authority_method` and `resolution_note`.
+Existing fields are unchanged.
+
+| Purpose | Call |
+|---|---|
+| A request made **for** someone | `POST /requests` with `requester_role` = `guardian` / `nominee` / `authorised_agent` and `representative_name`, `representative_email` (or `_phone`), `representative_relationship`. The `requester_*` identifiers stay the **principal's**. |
+| Accept / reject the representative's authority | `POST /requests/{id}/authority` `{decision, method, reference, note}` |
+| Record a complaint's outcome | `POST /requests/{id}/resolve` `{note}` (quoted in the letter) |
+| Register / revoke a nominee (s.14) | `POST /requests/{id}/nomination` `{action: register\|revoke, nominee_name, nominee_email, …}`; `GET /requests/{id}/nomination`; `GET /nominations?email=` |
+| Processors that must also erase/correct | `GET /requests/{id}/processor-tasks`; `POST /requests/{id}/processor-tasks/{task_id}` `{status: notified\|confirmed\|not_applicable, contact, note}` |
+| Messages sent to the requester | `GET /requests/{id}/notifications`; `POST /requests/{id}/response/send` (a closed case's letter, again) |
+| Deadlines per request type | `GET /config/sla`; `PUT /config/sla` `{request_type, sla_days\|null}` (admin) |
+| Dashboard totals | `GET /stats?days=` |
+
+Rules the agent enforces:
+
+* **Authority.** A representative's case searches, pushes, discloses and drafts nothing until
+  `authority_status` is `verified` (`403 AUTHORITY_REQUIRED`). Accepted proof depends on the role
+  (nominee: death or incapacity certificate / registered nomination; guardian: birth certificate,
+  guardianship order; agent: power of attorney, signed letter). A **nominee** is accepted only when
+  the principal's active nomination names them. Rejecting closes the case `REJECTED` with
+  `AUTHORITY_REJECTED`.
+* **Nomination.** Only the principal (or a child's guardian) may nominate, after identity
+  verification. A new nomination supersedes the previous one; nothing is deleted.
+* **Deadlines.** A case's due date is set from its type when it is classified. Defaults: 30 days;
+  `grievance` 90 days, and a grievance may never be set above 90 (DPDP Rules 2025, Rule 14).
+  Sections 11-14 and Rule 14 are scheduled to commence on 13 May 2027.
+* **Processors.** After a verified erasure or correction, each processor the approved ROPA names for
+  that table becomes a task. `/complete` is refused while any task is `pending` (nobody told them),
+  and when a task changed after the letter was drafted (draft it again).
+
+### Messages to the requester
+
+With a mail server configured, the agent emails: an acknowledgement on intake (reference and due date
+only), the verification code, and the letter on `/complete` (whose response now includes
+`response_delivery`). It uses the monitoring mail server (`ALERT_SMTP_*`); `DSR_MAIL_FROM_ADDRESS`,
+`DSR_MAIL_REPLY_TO`, `DSR_MAIL_ENABLED` and `DSR_MAIL_SEND_ACKNOWLEDGEMENT` (turn off if the portal
+acknowledges requests itself) adjust it. Every attempt is recorded as `sent`, `not_configured` or
+`failed` with the reason; a failed send never undoes a completion. Codes and letter text are never
+stored in that record.
 
 ### `outcome` — the fields that matter
 
@@ -149,7 +201,10 @@ found it; a record is only meaningful under a search that ran, and an empty `sea
 
 ## Known limits
 
-- No outbound notification from the agent to the portal. Polling is the only mechanism.
+- No outbound notification from the agent to the portal. Polling is the only mechanism. (The agent
+  does email the *requester* when a mail server is configured -- see above.)
+- Connectors: Postgres only. Any other system (MySQL, a CRM, files) is searched by the customer's
+  side and pushed (`/evidence`); a direct MySQL connector needs ROPA to support MySQL sources first.
 - A case that closes `PARTIALLY_COMPLETED` is terminal; a failed action in a partially
   completed case cannot be reopened. Only a case that failed *entirely* during execution can be
   retried with `retry-execution`.
