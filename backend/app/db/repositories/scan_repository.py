@@ -53,8 +53,10 @@ async def get_website_by_id(db: AsyncSession, website_id: uuid.UUID) -> Website 
 
 
 async def get_or_create_website(db: AsyncSession, *, org_id: uuid.UUID, domain: str) -> Website:
-    result = await db.execute(select(Website).where(Website.org_id == org_id, Website.domain == domain))
-    website = result.scalar_one_or_none()
+    # The oldest row when there are two. Nothing in the table stops two requests for a new domain from each creating one, and once two existed every later
+    # scan request for that domain failed with a 500 (MultipleResultsFound): seen on easemytrip.com and greenply.com, 2 Dec 2026.
+    result = await db.execute(select(Website).where(Website.org_id == org_id, Website.domain == domain).order_by(Website.created_at, Website.id).limit(1))
+    website = result.scalars().first()
     if website is None:
         website = Website(org_id=org_id, domain=domain)
         db.add(website)

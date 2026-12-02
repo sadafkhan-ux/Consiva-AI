@@ -35,12 +35,44 @@ def agent_token(user_agent: str) -> str:
     return re.split(r"[/\s]", user_agent.strip(), maxsplit=1)[0].lower()
 
 
-def _compile(pattern: str) -> re.Pattern[str]:
+def _wildcard_match(pattern: str, text: str) -> bool:
+    """`text` matches all of `pattern`, where `*` stands for any run of characters. One pass with a single remembered `*`, so the time is bounded by
+    len(pattern) x len(text) whatever the file says. Translating each `*` to a regex `.*` let a robots.txt line such as `/*a*a*a*a*a*a*a*a*a*a*a*a b` stall the
+    scanner's event loop for over a minute on one address (audit, 2 Dec 2026)."""
+    i = j = 0
+    star, mark = -1, 0
+    while j < len(text):
+        if i < len(pattern) and pattern[i] != "*" and pattern[i] == text[j]:
+            i += 1
+            j += 1
+        elif i < len(pattern) and pattern[i] == "*":
+            star, mark = i, j
+            i += 1
+        elif star != -1:
+            i, mark = star + 1, mark + 1
+            j = mark
+        else:
+            return False
+    while i < len(pattern) and pattern[i] == "*":
+        i += 1
+    return i == len(pattern)
+
+
+@dataclass(frozen=True)
+class _Pattern:
+    """A compiled robots.txt path pattern: a prefix match unless it ends in `$`."""
+    body: str
+
+    def match(self, target: str) -> bool:
+        return _wildcard_match(self.body, target)
+
+
+def _compile(pattern: str) -> _Pattern:
     pattern = _normalise(pattern)
     anchored = pattern.endswith("$")
     body = pattern[:-1] if anchored else pattern
-    regex = "".join(".*" if ch == "*" else re.escape(ch) for ch in body)
-    return re.compile(regex + ("$" if anchored else ""))
+    # Not anchored: the pattern matches the start of the path, so anything may follow it.
+    return _Pattern(body if anchored else body + "*")
 
 
 @dataclass
@@ -48,7 +80,7 @@ class RobotsRules:
     """The rules that apply to one agent: (allow?, pattern) pairs. An instance with no rules allows everything."""
     rules: list[tuple[bool, str]] = field(default_factory=list)
     sitemaps: list[str] = field(default_factory=list)
-    _compiled: list[tuple[bool, int, re.Pattern[str]]] = field(default_factory=list, repr=False)
+    _compiled: list[tuple[bool, int, _Pattern]] = field(default_factory=list, repr=False)
 
     def __post_init__(self) -> None:
         self._compiled = [(allow, len(p), _compile(p)) for allow, p in self.rules if p]

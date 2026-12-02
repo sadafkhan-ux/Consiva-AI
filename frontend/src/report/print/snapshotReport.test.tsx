@@ -45,6 +45,37 @@ const model = (o: { score?: keyof typeof F; shot?: ScanScreenshot | null; meta?:
   buildReportModel(SCAN, [], o.meta ?? META, COOKIES, EVIDENCE.trackers, buildRequirementsView(F[o.score ?? "mixed"]), EVIDENCE, null, null, o.shot === undefined ? SHOT : o.shot, undefined, o.assessment === undefined ? A.mixed : o.assessment);
 afterEach(cleanup);
 
+describe("the Grievance Officer box on the two-page report", () => {
+  const req = (id: string, status: string, quote = "", extra: object = {}) =>
+    ({ id, title: id, group: "g", basis: "required", provisions: [], status, quote, source_url: quote ? "https://x.test/privacy" : null, detail: "", fix: "", ...extra });
+  const policy = (contact: string) => ({
+    status: "analysed", reason: null, sector: null, notes: [], limitations: [], model: null, summary: null,
+    documents: [{ url: "https://x.test/privacy", policy_type: "privacy_policy", characters: 9000, source: "crawl", truncated: false }],
+    requirements: [
+      req("grievance_contact", contact, contact === "verified" ? "Write to our Grievance Officer at grievance@x.test" : "", contact === "verified" ? { contacts: { emails: ["grievance@x.test"], phones: [], urls: [] } } : {}),
+      req("grievance_timeline", "verified", "We answer every grievance within 30 days.", { response_days: 30 }),
+      req("complaint_to_board", "verified", "You may complain to the Data Protection Board of India."),
+      req("dpo_contact", "not_found"),
+    ],
+  }) as never;
+  const grievanceBox = (contact: string) => {
+    render(<SnapshotReport model={buildReportModel(SCAN, [], META, COOKIES, EVIDENCE.trackers, buildRequirementsView(F.mixed), EVIDENCE, null, policy(contact), SHOT, undefined, A.mixed)} />);
+    return screen.getAllByTestId("sn-contact").find((el) => el.textContent?.includes("Grievance Officer"))!;
+  };
+
+  it("is not shown as found when only a response period and the Board are stated (audit, 2 Dec 2026)", () => {
+    const box = grievanceBox("not_found");
+    expect(box).toHaveAttribute("data-found", "no");
+    expect(box).toHaveTextContent("Not found in the website's public text");
+  });
+
+  it("is shown as found, with the contact, when the contact itself was found", () => {
+    const box = grievanceBox("verified");
+    expect(box).toHaveAttribute("data-found", "yes");
+    expect(box).toHaveTextContent("grievance@x.test");
+  });
+});
+
 describe("the two-page report (variant summary)", () => {
   it("has exactly two sheets; the header and the blue frame are on page 1 only", () => {
     render(<SnapshotReport model={model()} />);

@@ -67,7 +67,7 @@ class _Frame:
             await asyncio.sleep(3600)
         if self._mode == "detached":
             raise PlaywrightError("Frame was detached")
-        if script == ci._PICK_JS:                       # the one-pass search for a control whose words match
+        if script in (ci._PICK_JS, ci._STILL_SHOWN_JS):  # the one-pass search for a control whose words match (to click, or to see it is still shown)
             if self._count_hangs:
                 await asyncio.sleep(3600)
             return self._banner

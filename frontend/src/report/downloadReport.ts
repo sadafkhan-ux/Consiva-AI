@@ -686,7 +686,10 @@ ${scoreContext(ten)?.text ?? `${ten.counts.notAssessed} not assessed · ${ten.co
     for (const c of ten.checks) {
       const titleL = wrapCell(c.name, cols[1] - 10, 7, true);
       const evL = wrapCell(stripRuleCodes(c.evidence || c.explanation), cols[1] - 10, 6.1);
-      const rowH = Math.max(21, 6 + titleL.length * 8.2 + evL.length * 7.2 + 4);
+      // The marks wrap inside their own column. "0 of 12 pts (not assessed)" is wider than the 60 pt column and, drawn on one right-aligned line, ran over the
+      // evidence beside it (audit, 2 Dec 2026). The row grows to fit them.
+      const marksL = wrapCell(c.marksText, cols[2] - 10, 7);
+      const rowH = Math.max(21, 6 + titleL.length * 8.2 + evL.length * 7.2 + 4, 6 + marksL.length * 8.2 + 4);
       checkRoom(rowH);
       if (c.result === "Failed") {
         fill([253, 236, 238]);
@@ -702,7 +705,7 @@ ${scoreContext(ten)?.text ?? `${ten.counts.notAssessed} not assessed · ${ten.co
       titleL.forEach((ln, k) => text(ln, x + 6, y + 9 + k * 8.2, { size: 7, bold: true }));
       evL.forEach((ln, k) => text(ln, x + 6, y + 9 + titleL.length * 8.2 + k * 7.2, { size: 6.1, color: MUTED }));
       x += cols[1];
-      text(c.marksText, x + cols[2] - 6, y + 13, { size: 7, align: "right" });
+      marksL.forEach((ln, k) => text(ln, x + cols[2] - 6, y + 13 + k * 8.2, { size: 7, align: "right" }));
       x += cols[2];
       pill(c.result, x + 4, y + 5, toneOf(c.result), 6.2);
       stroke(RULE);

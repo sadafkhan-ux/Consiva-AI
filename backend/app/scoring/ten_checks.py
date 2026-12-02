@@ -184,7 +184,10 @@ def score_checks(checks: list[dict[str, Any]]) -> dict[str, Any]:
 # ── what the policy analysis says ───────────────────────────────────────────────────────────────────────────────────────────────
 
 NO_POLICY_WORDS = "No privacy policy text was available to read, so this could not be evidenced (not a finding that the law was broken)."
-_LEGAL_DOC = re.compile(r"/(privacy|cookie)[-_]?(policy|policies|notice|statement)?/?$", _F)
+# The same pattern as app.policy.analysis._LEGAL_PATH (a test keeps the two equal): the score must treat as "the policy itself" exactly the pages the reading read in full.
+_LEGAL_DOC = re.compile(
+    r"/(?:(?:data|online|website|global|customer|general|our)[-_])?(privacy|cookies?)[-_]?(policy|policies|notice|statement)?(?:\.(?:html?|php|aspx?|jsp))?(?:/[a-z]{2}(?:[-_][a-z]{2})?)?/?$",
+    _F)
 _LEGAL_PATH = _LEGAL_DOC
 
 

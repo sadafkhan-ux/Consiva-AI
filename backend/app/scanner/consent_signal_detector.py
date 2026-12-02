@@ -19,7 +19,7 @@ _REJECT_HINTS = ("reject all", "decline all", "reject non-essential", "deny all"
                  "reject cookies", "refuse all", "cookie-dialog-reject",
                  # A refusal worded as a narrow accept of cookies ("Accept Necessary Cookies", cowrks.com 2 Dec 2026). Each names cookies or necessity, so none is ordinary page furniture.
                  "accept necessary cookies", "accept only necessary", "allow necessary cookies", "necessary cookies only", "only necessary cookies",
-                 "accept essential cookies", "essential cookies only", "only essential cookies")
+                 "accept essential cookies", "essential cookies only", "only essential cookies", "essential only", "continue without accepting")
 _GRANULAR_HINTS = ("manage preferences", "cookie settings", "cookie preferences",
                    "manage cookies", "privacy preferences")
 

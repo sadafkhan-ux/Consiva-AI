@@ -263,6 +263,13 @@ class _FakeBannerFrame:
             return _FakeLocator(1 if self._visible else 0, self._visible, raises=self._raises)
         return _FakeLocator(1, self._visible, text="Reject all", raises=self._raises)
 
+    async def evaluate(self, script, arg=None):
+        """The one-pass search over every visible control (consent_interactor._STILL_SHOWN_JS): the "Reject all" control is found while the banner is on screen."""
+        if self._raises:
+            from playwright.async_api import Error as PlaywrightError
+            raise PlaywrightError("frame detached")
+        return self._visible
+
 
 class _FakeBannerPage:
     def __init__(self, *, visible: bool, raises: bool = False):

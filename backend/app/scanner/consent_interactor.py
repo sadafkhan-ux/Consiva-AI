@@ -25,12 +25,17 @@ from app.rules.tracker_catalog import CMP_CATALOG
 
 logger = logging.getLogger(__name__)
 
-_ACCEPT_HINTS = ("accept all", "allow all", "accept cookies", "i agree", "agree", "accept")
+_ACCEPT_HINTS = ("accept all", "allow all", "accept cookies", "allow cookies", "i agree", "agree", "accept", "got it")
 # The last group is a refusal worded as a narrow accept: "Accept Necessary Cookies" (cowrks.com, 2 Dec 2026) keeps only the cookies the site needs, which is what Reject does. It was not recognised, so
 # a banner offering it was reported as having no reject control. Listed after the plain reject words, so a banner that has both still gets its "Reject all" clicked.
 _REJECT_HINTS = ("reject all", "decline all", "reject non-essential", "deny all", "reject", "decline",
                  "accept necessary", "accept only necessary", "allow necessary", "allow only necessary", "necessary cookies only", "only necessary", "necessary only",
-                 "accept essential", "essential cookies only", "only essential")
+                 "accept essential", "essential cookies only", "only essential",
+                 # Plain refusals the banner detector already recognises (page_parser's bare labels, "refuse all") but the click did not, so Reject went untested.
+                 "refuse all", "refuse", "deny", "disagree",
+                 # "Essential Only" (digitalanumati.com: Reject was "not found" on every scan, so check 4 was never assessed) and two refusals of other banners.
+                 # "do not agree" is listed so that the Accept pass, which avoids every refusal, never clicks it for its word "agree".
+                 "essential only", "continue without accepting", "do not agree", "don't agree")
 _MAX_CANDIDATES = 50
 _MAX_FRAMES = 20  # bounds a pathological many-iframe (ad-heavy) page from ballooning search time
 _CLICKABLE_SELECTOR = "button, a[role='button'], [role='button'], input[type='button'], input[type='submit']"
@@ -151,7 +156,12 @@ async def _try_cmp_selectors(page: Page, *, accept: bool) -> str:
 
 # One pass over the page finds the visible clickable control whose words match the earliest hint, instead of reading the first 50 controls one browser call at a time: on a large page (greenply.com)
 # the cookie popup's "Accept" button sits after hundreds of other buttons in the document, beyond the first 50, and the banner was reported as "not automatable".
-_PICK_JS = """([hints, selector]) => {
+# Words are matched whole ("agree" is not inside "disagree"), and a control that matches one of `avoid` is never picked: on a banner with "Accept" and "Disagree" the Accept
+# pass clicked Disagree, and with "Accept & continue" and "Accept necessary" it clicked the refusal (audit, 2 Dec 2026).
+_PICK_JS = """([hints, selector, avoid]) => {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+  const word = (h) => new RegExp('(^|[^a-z0-9])' + esc(h) + '([^a-z0-9]|$)');
+  const want = hints.map(word), skip = (avoid || []).map(word);
   const all = [];
   const walk = (root) => {
     for (const el of root.querySelectorAll(selector)) all.push(el);
@@ -163,8 +173,8 @@ _PICK_JS = """([hints, selector]) => {
     const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
     if (!(r.width > 0 && r.height > 0) || cs.visibility === 'hidden' || cs.display === 'none') continue;
     const text = ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').trim().toLowerCase();
-    if (!text) continue;
-    const idx = hints.findIndex((h) => text.includes(h));
+    if (!text || skip.some((r) => r.test(text))) continue;
+    const idx = want.findIndex((r) => r.test(text));
     if (idx < 0) continue;
     if (!best || idx < best.idx || (idx === best.idx && text.length < best.len)) best = { el, idx, len: text.length };
   }
@@ -172,19 +182,37 @@ _PICK_JS = """([hints, selector]) => {
   best.el.setAttribute('data-consiva-pick', '1');
   return true;
 }"""
+#: Whether any visible control still matches the hints (the matching rules of _PICK_JS, without marking anything).
+_STILL_SHOWN_JS = """([hints, selector, avoid]) => {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+  const word = (h) => new RegExp('(^|[^a-z0-9])' + esc(h) + '([^a-z0-9]|$)');
+  const want = hints.map(word), skip = (avoid || []).map(word);
+  const all = [];
+  const walk = (root) => {
+    for (const el of root.querySelectorAll(selector)) all.push(el);
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot);
+  };
+  walk(document);
+  return all.some((el) => {
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    if (!(r.width > 0 && r.height > 0) || cs.visibility === 'hidden' || cs.display === 'none') return false;
+    const text = ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').trim().toLowerCase();
+    return !!text && !skip.some((x) => x.test(text)) && want.some((x) => x.test(text));
+  });
+}"""
 _UNPICK_JS = """() => {
   const walk = (root) => { for (const el of root.querySelectorAll('[data-consiva-pick]')) el.removeAttribute('data-consiva-pick'); for (const el of root.querySelectorAll('*')) if (el.shadowRoot) walk(el.shadowRoot); };
   walk(document);
 }"""
 
 
-async def _try_text_match(page: Page, *, hints: tuple[str, ...]) -> str:
+async def _try_text_match(page: Page, *, hints: tuple[str, ...], avoid: tuple[str, ...] = ()) -> str:
     """Returns "clicked" | "click_failed" | "not_found" -- same distinction as
     _try_cmp_selectors above, for the generic text-match fallback path."""
     found_but_failed = False
     for frame in (await _probe_frames(page))[0]:
         try:
-            picked = await _bounded(frame.evaluate(_PICK_JS, [list(hints), _CLICKABLE_SELECTOR]))
+            picked = await _bounded(frame.evaluate(_PICK_JS, [list(hints), _CLICKABLE_SELECTOR, list(avoid)]))
         except PlaywrightError as exc:
             logger.debug("Could not search clickable elements in frame %r: %s", frame.url, exc)
             continue
@@ -229,14 +257,14 @@ async def _search_all_frames(page: Page, *, hints: tuple[str, ...], accept: bool
     """Returns "clicked" | "click_failed" | "not_found" -- see _try_cmp_selectors'
     docstring for why "click_failed" is kept distinct rather than collapsed into
     "not_found"."""
-    best = _best(await _try_cmp_selectors(page, accept=accept), await _try_text_match(page, hints=hints))
+    best = _best(await _try_cmp_selectors(page, accept=accept), await _try_text_match(page, hints=hints, avoid=_REJECT_HINTS if accept else ()))
     # A click that did not land is retried after a longer wait each time (the banner may still be animating in, or the machine is busy), so a slow moment is not scored as a failure.
     # The wait is only paid when the click has not succeeded.
     for wait_ms in _RETRY_WAITS_MS:
         if best == "clicked":
             return best
         await page.wait_for_timeout(wait_ms)
-        best = _best(best, await _try_cmp_selectors(page, accept=accept), await _try_text_match(page, hints=hints))
+        best = _best(best, await _try_cmp_selectors(page, accept=accept), await _try_text_match(page, hints=hints, avoid=_REJECT_HINTS if accept else ()))
     return best
 
 
@@ -248,7 +276,7 @@ async def click_reject(page: Page) -> str:
     return await _search_all_frames(page, hints=_REJECT_HINTS, accept=False)
 
 
-async def confirm_interaction_completed(page: Page, *, accept: bool) -> bool:
+async def _confirm_once(page: Page, *, accept: bool) -> str:
     """Whether a "clicked" Accept/Reject actually took effect, observed independently
     of the click.
 
@@ -270,7 +298,7 @@ async def confirm_interaction_completed(page: Page, *, accept: bool) -> bool:
             # A frame that will not answer might be the one still showing the banner. Skipping it
             # would let "confirmed" be claimed without having looked there, so it is unconfirmed.
             logger.debug("Cannot confirm the consent interaction: %d frame(s) not responding", len(unresponsive))
-            return False
+            return "unknown"
         for frame in responsive:
             for cmp in CMP_CATALOG:
                 selector = cmp.accept_selector if accept else cmp.reject_selector
@@ -278,18 +306,30 @@ async def confirm_interaction_completed(page: Page, *, accept: bool) -> bool:
                     continue
                 locator = frame.locator(selector)
                 if await _bounded(locator.count()) > 0 and await _bounded(locator.first.is_visible()):
-                    return False
+                    return "shown"
 
-            candidates = frame.locator(_CLICKABLE_SELECTOR)
-            count = await _bounded(candidates.count())
-            for i in range(min(count, _MAX_CANDIDATES)):
-                element = candidates.nth(i)
-                if not await _bounded(element.is_visible()):
-                    continue
-                text = (await element.inner_text(timeout=1000)).strip().lower()
-                if any(hint in text for hint in hints):
-                    return False
+            # The same one-pass search the click uses, over EVERY visible control, reading its text, value or label. Only the first 50 controls were read, by their
+            # inner text, so a banner after 50 other buttons, or an <input value="Reject all">, still showing was taken as closed (audit, 2 Dec 2026).
+            if await _bounded(frame.evaluate(_STILL_SHOWN_JS, [list(hints), _CLICKABLE_SELECTOR, list(_REJECT_HINTS) if accept else []])):
+                return "shown"
     except PlaywrightError as exc:
         logger.debug("Could not confirm the consent interaction took effect: %s", exc)
-        return False
-    return True
+        return "unknown"
+    return "confirmed"
+
+#: A banner can take a moment to animate away after the click: looked at again this many times, this many seconds apart, before it is reported as still shown.
+_CONFIRM_RELOOKS = 2
+_CONFIRM_RELOOK_SECONDS = 1.0
+
+
+async def confirm_interaction_completed(page: Page, *, accept: bool) -> bool:
+    """Whether a "clicked" Accept/Reject actually took effect: no control for that side is still shown (see _confirm_once). A control still on screen is looked at
+    again twice, a second apart, because a banner animating away was read as one that stayed (jambulogix.com, 2 Dec 2026: Accept unconfirmed on one scan of three).
+    A frame that cannot be inspected is not retried: that is never confirmed."""
+    for attempt in range(_CONFIRM_RELOOKS + 1):
+        outcome = await _confirm_once(page, accept=accept)
+        if outcome != "shown":
+            return outcome == "confirmed"
+        if attempt < _CONFIRM_RELOOKS:
+            await asyncio.sleep(_CONFIRM_RELOOK_SECONDS)
+    return False

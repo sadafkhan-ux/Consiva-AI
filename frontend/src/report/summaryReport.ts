@@ -213,8 +213,11 @@ export function buildSummaryReport(model: ReportModel): SummaryView {
 
   // The Grievance Officer and the Data Protection Officer / contact: only what the website's own public text gives. A section the policy did not answer is left out, not
   // shown as a gap.
+  // A box is shown as found only when its first fact, the contact itself, was found. A response period or a note on complaints to the Board is not a contact: with
+  // no grievance contact they still filled the box, and the "Not found" line was hidden (audit, 2 Dec 2026).
+  const contactFound = (i: (typeof model.insights)[number]): boolean => !!i.facts[0] && !isAbsence(i.facts[0].value) && i.facts[0].tone !== "mute";
   const contacts: SummaryView["contacts"] = model.insights
-    .filter((i) => i.key === "grievance" || i.key === "dpo")
+    .filter((i) => (i.key === "grievance" || i.key === "dpo") && contactFound(i))
     .map((i) => ({
       title: i.key === "grievance" ? "Grievance Officer" : "Data Protection Officer / contact",
       lines: i.facts.filter((f) => !isAbsence(f.value) && f.tone !== "mute").map((f) => `${f.label}: ${f.value}`),

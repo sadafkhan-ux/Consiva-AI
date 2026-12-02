@@ -235,7 +235,11 @@ def assess_scorecard(
     # ── P6 notice reachable ──
     ln = signals.get("notice_link_signals") or {}
     linked_all = bool(ln.get("pages")) and ln.get("with_link") == ln.get("pages")
-    chars = next((d.get("characters") for d in ((a or {}).get("documents") or []) if d.get("characters")), None)
+    # The length of the privacy notice itself: the longest privacy document read, and only when there is none, the first document. A short cookie policy read first
+    # made a full privacy notice report "very little text" (audit, 2 Dec 2026).
+    docs6 = [d for d in ((a or {}).get("documents") or []) if d.get("characters")]
+    privacy6 = [d["characters"] for d in docs6 if "privacy" in (d.get("policy_type") or "").lower()]
+    chars = max(privacy6) if privacy6 else (docs6[0]["characters"] if docs6 else None)
     short = chars is not None and chars < 1500
     subs6 = [("P6.1", "A privacy link on every page read", "not recorded" if not ln.get("pages") else ("met" if linked_all else "not met")),
              ("P6.2", "The notice loads and has substantive text", result_of(st("A1")) if chars is None else ("met" if not short else "not met"))]
@@ -313,6 +317,10 @@ def assess_scorecard(
         gaps = [x for x, bad in (("some forms have no consent control or notice link", g1 == "partial"), ("a consent box is pre-ticked", g2 == "not_met"), ("a page is not served over HTTPS", f1 == "not_met"),
                                  ("a form submits to another organisation's address", f2 == "partial"), (f"insecure content loads on {len(mixed_pages)} page(s)", bool(mixed_pages))) if bad]
         row("P10", PARTIAL, "Forms were found, but " + "; ".join(gaps) + ".", subs10)
+    elif unknown(g1):
+        # Whether the forms carry a consent control or notice link was not established (G1 not assessable). With HTTPS fine this fell through to a full pass that said
+        # "Every form … has a consent control", which the scan never observed (audit, 2 Dec 2026).
+        row("P10", NOT_ASSESSED, internal["G1"]["reason"], subs10)
     else:
         row("P10", PASS, "Every form that collects personal details has a consent control or notice link, no consent box is pre-ticked, and the pages are served over HTTPS.", subs10)
 

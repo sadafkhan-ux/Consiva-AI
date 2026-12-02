@@ -62,13 +62,21 @@ describe("the report page the server prints", () => {
 
   it("is not ready until the scan has finished loading, then waits a bounded time for the rest and draws what it has", async () => {
     vi.useFakeTimers();
-    current = { ...COMPLETE, evidence: null, requirements: null, assessment: null, policyAnalysis: null, screenshot: null };
+    current = { ...COMPLETE, evidence: null, requirements: null, policyAnalysis: null, screenshot: null };
     render(<ReportPage scanId={SCAN_ID} print />);
     expect(window.__REPORT_READY__).toBeUndefined();
     expect(screen.getByTestId("report-loading")).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(8_100); });
-    expect(window.__REPORT_READY__).toBe(true);
-    expect(screen.getByTestId("pg-percent-free").textContent).toBe("No score");                    // an unavailable part is shown as unavailable, never invented
+    expect(window.__REPORT_READY__).toBe(true);                                                     // the score is there; the parts that did not load are shown as unavailable
+  });
+
+  it("never prints a report without its score: it signals the printer instead, so no scoreless copy is stored", async () => {
+    vi.useFakeTimers();
+    current = { ...COMPLETE, evidence: null, requirements: null, assessment: null, policyAnalysis: null, screenshot: null };
+    render(<ReportPage scanId={SCAN_ID} print />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_100); });
+    expect(window.__REPORT_READY__).toBeUndefined();
+    expect(window.__REPORT_ERROR__).toMatch(/score could not be loaded/);
   });
 
   it("says a scan that did not complete has no report, and signals the printer at once instead of leaving it to time out", async () => {

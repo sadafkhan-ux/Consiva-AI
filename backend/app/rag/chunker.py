@@ -146,7 +146,9 @@ def chunk_pages(pages: list[dict], *, max_chars: int = 1500, overlap_chars: int 
                 token_count=len(piece) // _CHARS_PER_TOKEN_ESTIMATE,
                 metadata={
                     "page_number": page["page_number"],
-                    "section": _nearest_heading(stripped, offset + len(piece)),
+                    # The heading in force at the middle of the chunk, where most of its text sits. The heading reached by the chunk's END labelled a chunk about
+                    # Section 6 (consent) "Section 7" when the next heading began in its last lines, so a finding cited the wrong section (audit, 2 Dec 2026).
+                    "section": _nearest_heading(stripped, offset + len(piece) // 2),
                 },
             ))
     return chunks

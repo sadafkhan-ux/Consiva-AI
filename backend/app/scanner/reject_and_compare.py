@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 ACCEPT_WORDS = ("accept all", "allow all", "accept cookies", "i agree", "accept")
 REJECT_WORDS = ("reject all", "decline all", "deny all", "reject non-essential", "only necessary", "necessary only", "reject", "decline", "deny",
                 # A refusal worded as a narrow accept ("Accept Necessary Cookies", cowrks.com 2 Dec 2026), the same list consent_interactor clicks.
-                "accept necessary", "accept only necessary", "allow necessary", "allow only necessary", "necessary cookies only", "accept essential", "essential cookies only", "only essential")
+                "accept necessary", "accept only necessary", "allow necessary", "allow only necessary", "necessary cookies only", "accept essential", "essential cookies only", "only essential",
+                "essential only", "refuse all", "disagree", "continue without accepting")
 #: Reject is less prominent when it is smaller than this share of Accept, its text is smaller than this share of Accept's, or it is a bare link beside a filled button.
 MIN_AREA_SHARE = 0.5
 MIN_FONT_SHARE = 0.8
