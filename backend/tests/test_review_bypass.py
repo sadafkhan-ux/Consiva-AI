@@ -20,6 +20,8 @@ from types import SimpleNamespace
 APP_ROOT = Path(__file__).resolve().parent.parent / "app"
 REPOSITORY_FILE = APP_ROOT / "db" / "repositories" / "finding_repository.py"
 REVIEW_SERVICE_FILE = APP_ROOT / "services" / "review_service.py"
+# The ML Five-Page Scan (app/ml_five_page) is a copy of the 5-page agent: its own review_service.py is the one sanctioned caller inside the copy.
+ML_REVIEW_SERVICE_FILE = APP_ROOT / "ml_five_page" / "services" / "review_service.py"
 
 
 def _call_sites(function_name: str) -> list[tuple[Path, int]]:
@@ -66,7 +68,7 @@ def test_update_finding_status_and_apply_edit_only_called_from_review_service():
     for fn_name in ("update_finding_status", "apply_edit"):
         hits = _call_sites(fn_name)
         assert hits, f"expected {fn_name} to be called somewhere — did the function get renamed?"
-        offending = [(path, line) for path, line in hits if path != REVIEW_SERVICE_FILE]
+        offending = [(path, line) for path, line in hits if path not in (REVIEW_SERVICE_FILE, ML_REVIEW_SERVICE_FILE)]
         assert not offending, (
             f"{fn_name} called outside review_service.py: {offending} — "
             "every finding status change must go through the human-review gate."

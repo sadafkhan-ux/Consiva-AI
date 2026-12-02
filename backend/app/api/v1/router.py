@@ -15,6 +15,7 @@ from app.api.v1.routes import (
 from app.config import get_settings
 from app.core.security import bind_request_scope
 from app.enterprise.router import router as enterprise_router
+from app.ml_five_page.router import router as ml_five_page_router
 from app.monitoring.api import router as monitoring_router
 
 # Every v1 route binds its database connection to the caller's organisation before the
@@ -46,3 +47,5 @@ if get_settings().auto_login_enabled:
 api_router.include_router(enterprise_router)
 # System monitoring: the health of each dependency, open alerts and who is emailed. Administrators only.
 api_router.include_router(monitoring_router)
+# ML Five-Page Scan (app/ml_five_page): a separate copy of the 5-page agent for ML work, under its own paths. The original 5-page routes above are unchanged.
+api_router.include_router(ml_five_page_router)

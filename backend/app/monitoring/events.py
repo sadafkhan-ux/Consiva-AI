@@ -395,6 +395,8 @@ async def mirror_check_result(result) -> None:
 
 
 _JOB_AGENT = {"enterprise_scan": "enterprise"}
+# ML Five-Page Scan (app/ml_five_page): its jobs are reported as the five-page jobs they copy (agent five_page); the module, worker:mlfive_..., tells them apart.
+_ML5_JOBS = {"mlfive_scan": "scan", "mlfive_analyze": "analyze", "mlfive_render_reports": "render_reports", "mlfive_consent_webhook": "consent_webhook", "mlfive_consent_api_chain": "consent_api_chain"}
 _FIVE_PAGE_JOBS = ("scan", "analyze", "render_reports", "consent_webhook", "consent_api_chain", "scan_diff", "monitoring_diff")
 
 
@@ -402,15 +404,17 @@ async def record_job_failure(job_type: str, payload: dict | None, exc: BaseExcep
     """A background job raised. The worker already records the job as failed and retries or gives up; this adds the event (and, for a scan the website blocked, the block). Never raises."""
     try:
         payload = payload or {}
+        module_job = job_type                                             # the module name keeps the real job type, so an ML job stays recognisable
+        job_type = _ML5_JOBS.get(job_type, job_type)
         agent = _JOB_AGENT.get(job_type) or ("five_page" if job_type in _FIVE_PAGE_JOBS else "platform")
         scan_id, url = payload.get("scan_id"), payload.get("url") or payload.get("website_url")
         if not url and scan_id and agent == "five_page":                 # the five-page jobs carry only the scan id: the address is on the scan row
             url = await _scan_url(scan_id)
         verdict = blocks.detect_block_from_error(exc) if job_type in ("scan", "enterprise_scan", "consent_api_chain") else blocks.NOT_BLOCKED
         if verdict:
-            await record_block(agent=agent, website_url=url or "", verdict=verdict, module=f"worker:{job_type}", scan_id=scan_id, wait=wait)
+            await record_block(agent=agent, website_url=url or "", verdict=verdict, module=f"worker:{module_job}", scan_id=scan_id, wait=wait)
             return
-        await record_error(agent=agent, module=f"worker:{job_type}", exc=exc, service="worker", scan_id=scan_id, website_url=url, upstream=False, wait=wait)
+        await record_error(agent=agent, module=f"worker:{module_job}", exc=exc, service="worker", scan_id=scan_id, website_url=url, upstream=False, wait=wait)
     except Exception:
         logger.exception("error monitor: could not record a job failure")
 

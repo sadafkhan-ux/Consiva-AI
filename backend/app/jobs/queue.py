@@ -78,6 +78,8 @@ def stale_threshold_for(job: AgentJob) -> timedelta:
     reads it: the `scan_profile` the API put in the job payload, else web.
     """
     job_type = getattr(job, "job_type", None)
+    # ML Five-Page Scan (app/ml_five_page) runs the same scan under its own job types: same lease as the original's, so a live ML scan is never reaped.
+    job_type = {"mlfive_scan": "scan", "mlfive_consent_api_chain": "consent_api_chain"}.get(job_type, job_type)
     if job_type not in ("scan", "consent_api_chain"):
         return _stale_threshold()
     payload = getattr(job, "payload", None)

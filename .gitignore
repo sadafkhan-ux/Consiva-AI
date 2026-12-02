@@ -39,3 +39,6 @@ Thumbs.db
 # Database backups
 backups/
 *.dump
+
+# ML training reports (PDFs of scanned sites): local data, never committed
+ml_training_data/

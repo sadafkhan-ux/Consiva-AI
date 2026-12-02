@@ -16,8 +16,11 @@ const RopaDashboard = lazy(() => import("./components/RopaDashboard").then((m) =
 const SystemHealth = lazy(() => import("./components/SystemHealth").then((m) => ({ default: m.SystemHealth })));
 
 const EnterpriseWorkspace = lazy(() => import("./enterprise/EnterpriseWorkspace").then((m) => ({ default: m.EnterpriseWorkspace })));
+// ML Five-Page Scan: a separate copy of the 5-page console and its report (src/mlFivePage), for ML work. Its own chunk, so the original console carries none of it.
+const MlFivePageView = lazy(() => import("./mlFivePage/ConsentAgentView").then((m) => ({ default: m.ConsentAgentView })));
+const MlFivePageReport = lazy(() => import("./mlFivePage/report/print/ReportPage").then((m) => ({ default: m.ReportPage })));
 
-type Agent = "consent" | "ropa" | "dsr" | "breach" | "regwatch" | "enterprise" | "dpdp" | "system";
+type Agent = "consent" | "ropa" | "dsr" | "breach" | "regwatch" | "enterprise" | "dpdp" | "system" | "mlfivepage";
 
 /**
  * Shell around the five agents. Agent 1's UI is unchanged -- it moved verbatim
@@ -36,6 +39,20 @@ export default function App() {
         scanId={reportScanId} print={reportParams.get("print") === "1"}
         variant={variant === "free" || variant === "full" || variant === "summary" ? variant : undefined} part={part === "pages" || part === "appendix" || part === "cover" || part === "body" ? part : undefined}
       />
+    );
+  }
+  // The ML Five-Page Scan's report: the same page, its own address (/?ml5report=<scanId>), read from the ML agent's API.
+  const ml5ScanId = reportParams.get("ml5report");
+  if (ml5ScanId) {
+    const variant = reportParams.get("variant");
+    const part = reportParams.get("part");
+    return (
+      <Suspense fallback={null}>
+        <MlFivePageReport
+          scanId={ml5ScanId} print={reportParams.get("print") === "1"}
+          variant={variant === "free" || variant === "full" || variant === "summary" ? variant : undefined} part={part === "pages" || part === "appendix" || part === "cover" || part === "body" ? part : undefined}
+        />
+      </Suspense>
     );
   }
   return <Console />;
@@ -119,6 +136,7 @@ function Console() {
     // One Enterprise item (owner's decision, 20 Nov 2026): it opens the Enterprise DPDP agent (96 parameters, method 3). The whole-site 5-page screen is no longer
     // in the menu; the 5-page agent itself (Privacy Policy) is unchanged.
     { id: "dpdp", label: "Enterprise" },
+    { id: "mlfivepage", label: "ML Five-Page Scan" },
     ...(profile.role === "admin" ? [{ id: "system" as const, label: "System health" }] : []),
   ];
 
@@ -189,6 +207,7 @@ function Console() {
             {agent === "breach" && <BreachConsole />}
             {agent === "regwatch" && <RegWatchConsole />}
             {agent === "dpdp" && <EnterpriseWorkspace />}
+            {agent === "mlfivepage" && <MlFivePageView />}
           </Suspense>
         </div>
       </div>

@@ -227,6 +227,13 @@ async def _process_one(job: AgentJob) -> None:
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
+    elif (job.job_type == "mlfive_scan" or job.job_type == "mlfive_analyze" or job.job_type == "mlfive_render_reports"
+          or job.job_type == "mlfive_consent_webhook" or job.job_type == "mlfive_consent_api_chain"):
+        # ML Five-Page Scan (app/ml_five_page): its own copy of the 5-page agent, run exactly as the original jobs above are. Imported here, so the worker
+        # loads the copy only when an ML job arrives. No Continuous Monitoring diff: that belongs to the original agent.
+        from app.ml_five_page.jobs import run_mlfive_job
+
+        await run_mlfive_job(job.job_type, job.payload)
     else:
         raise ValueError(f"Unknown job_type: {job.job_type}")
 

@@ -1,0 +1,357 @@
+{
+ "meta": {
+  "version": "policy_reader-202612010717-21a01a19",
+  "trained_at": "2026-12-01T07:17:23.190496+00:00",
+  "data_hash": "21a01a19e5d2d17a",
+  "quotes": 164,
+  "quotes_from_reports": 159,
+  "quotes_from_database": 25,
+  "other_sentences": 152,
+  "pdf_reports_with_labels": 28,
+  "pdf_reports_without_checklist": 237,
+  "pdf_distinct_quotes": 159,
+  "pdf_sites": 8,
+  "sites": [
+   "consiva.ai",
+   "consltek.com",
+   "gignaati.com",
+   "honda2wheelersindia.com",
+   "jambulogix.com",
+   "swaransoft.com",
+   "uat.consiva.ai",
+   "unbloc.com"
+  ],
+  "learned": [
+   "notice_data_itemised",
+   "notice_purposes",
+   "consent_withdrawal",
+   "rights_access",
+   "rights_correction_erasure",
+   "rights_nominate",
+   "rights_means",
+   "grievance_contact",
+   "grievance_timeline",
+   "complaint_to_board",
+   "dpo_contact",
+   "data_sharing",
+   "cross_border",
+   "retention",
+   "security",
+   "breach_response",
+   "cookies_tracking",
+   "lawful_basis"
+  ],
+  "rule_only": [
+   "notice_language",
+   "children_data"
+  ],
+  "labels_note": "Labels are the cloud model's earlier readings (reports and stored analyses), not answers checked by a person."
+ },
+ "evaluation": "leave-one-site-out",
+ "held_out_top1_agreement": 0.774,
+ "held_out_quotes": 164,
+ "per_site": {
+  "consiva.ai": {
+   "held_out_quotes": 24,
+   "held_out_other_sentences": 0,
+   "top1_correct": 23
+  },
+  "consltek.com": {
+   "held_out_quotes": 11,
+   "held_out_other_sentences": 0,
+   "top1_correct": 9
+  },
+  "gignaati.com": {
+   "held_out_quotes": 13,
+   "held_out_other_sentences": 0,
+   "top1_correct": 10
+  },
+  "honda2wheelersindia.com": {
+   "held_out_quotes": 17,
+   "held_out_other_sentences": 0,
+   "top1_correct": 8
+  },
+  "jambulogix.com": {
+   "held_out_quotes": 13,
+   "held_out_other_sentences": 0,
+   "top1_correct": 11
+  },
+  "swaransoft.com": {
+   "held_out_quotes": 49,
+   "held_out_other_sentences": 152,
+   "top1_correct": 39
+  },
+  "uat.consiva.ai": {
+   "held_out_quotes": 24,
+   "held_out_other_sentences": 0,
+   "top1_correct": 20
+  },
+  "unbloc.com": {
+   "held_out_quotes": 13,
+   "held_out_other_sentences": 0,
+   "top1_correct": 7
+  }
+ },
+ "per_requirement": {
+  "notice_data_itemised": {
+   "method": "learned",
+   "examples": 12,
+   "sites_with_examples": 8,
+   "held_out_positives": 12,
+   "threshold": 0.5,
+   "threshold_source": "held-out sites",
+   "precision": 1.0,
+   "recall": 1.0,
+   "f1": 1.0,
+   "tp": 12,
+   "fp": 0,
+   "fn": 0
+  },
+  "notice_purposes": {
+   "method": "learned",
+   "examples": 8,
+   "sites_with_examples": 8,
+   "held_out_positives": 8,
+   "threshold": 0.981,
+   "threshold_source": "held-out sites",
+   "precision": 1.0,
+   "recall": 0.375,
+   "f1": 0.545,
+   "tp": 3,
+   "fp": 0,
+   "fn": 5
+  },
+  "consent_withdrawal": {
+   "method": "learned",
+   "examples": 14,
+   "sites_with_examples": 6,
+   "held_out_positives": 14,
+   "threshold": 0.5,
+   "threshold_source": "held-out sites",
+   "precision": 1.0,
+   "recall": 0.714,
+   "f1": 0.833,
+   "tp": 10,
+   "fp": 0,
+   "fn": 4
+  },
+  "rights_access": {
+   "method": "learned",
+   "examples": 8,
+   "sites_with_examples": 5,
+   "held_out_positives": 8,
+   "threshold": 0.5,
+   "threshold_source": "held-out sites",
+   "precision": 0.833,
+   "recall": 0.625,
+   "f1": 0.714,
+   "tp": 5,
+   "fp": 1,
+   "fn": 3
+  },
+  "rights_correction_erasure": {
+   "method": "learned",
+   "examples": 15,
+   "sites_with_examples": 8,
+   "held_out_positives": 15,
+   "threshold": 0.8,
+   "threshold_source": "held-out sites",
+   "precision": 0.8,
+   "recall": 0.533,
+   "f1": 0.64,
+   "tp": 8,
+   "fp": 2,
+   "fn": 7
+  },
+  "rights_nominate": {
+   "method": "learned",
+   "examples": 8,
+   "sites_with_examples": 4,
+   "held_out_positives": 8,
+   "threshold": 0.873,
+   "threshold_source": "held-out sites",
+   "precision": 0.833,
+   "recall": 0.625,
+   "f1": 0.714,
+   "tp": 5,
+   "fp": 1,
+   "fn": 3
+  },
+  "rights_means": {
+   "method": "learned",
+   "examples": 11,
+   "sites_with_examples": 7,
+   "held_out_positives": 11,
+   "threshold": 0.7,
+   "threshold_source": "default (held-out precision never reached the bar)",
+   "precision": 0.294,
+   "recall": 0.455,
+   "f1": 0.357,
+   "tp": 5,
+   "fp": 12,
+   "fn": 6
+  },
+  "grievance_contact": {
+   "method": "learned",
+   "examples": 9,
+   "sites_with_examples": 6,
+   "held_out_positives": 9,
+   "threshold": 0.7,
+   "threshold_source": "default (held-out precision never reached the bar)",
+   "precision": 0.667,
+   "recall": 0.444,
+   "f1": 0.533,
+   "tp": 4,
+   "fp": 2,
+   "fn": 5
+  },
+  "grievance_timeline": {
+   "method": "learned",
+   "examples": 4,
+   "sites_with_examples": 4,
+   "held_out_positives": 4,
+   "threshold": 0.8,
+   "threshold_source": "held-out sites",
+   "precision": 0.8,
+   "recall": 1.0,
+   "f1": 0.889,
+   "tp": 4,
+   "fp": 1,
+   "fn": 0
+  },
+  "complaint_to_board": {
+   "method": "learned",
+   "examples": 6,
+   "sites_with_examples": 3,
+   "held_out_positives": 6,
+   "threshold": 0.7,
+   "threshold_source": "default (held-out precision never reached the bar)",
+   "precision": 0.5,
+   "recall": 1.0,
+   "f1": 0.667,
+   "tp": 6,
+   "fp": 6,
+   "fn": 0
+  },
+  "dpo_contact": {
+   "method": "learned",
+   "examples": 9,
+   "sites_with_examples": 7,
+   "held_out_positives": 9,
+   "threshold": 0.7,
+   "threshold_source": "default (held-out precision never reached the bar)",
+   "precision": 0.364,
+   "recall": 0.444,
+   "f1": 0.4,
+   "tp": 4,
+   "fp": 7,
+   "fn": 5
+  },
+  "data_sharing": {
+   "method": "learned",
+   "examples": 10,
+   "sites_with_examples": 8,
+   "held_out_positives": 10,
+   "threshold": 0.5,
+   "threshold_source": "held-out sites",
+   "precision": 1.0,
+   "recall": 0.8,
+   "f1": 0.889,
+   "tp": 8,
+   "fp": 0,
+   "fn": 2
+  },
+  "cross_border": {
+   "method": "learned",
+   "examples": 5,
+   "sites_with_examples": 4,
+   "held_out_positives": 5,
+   "threshold": 0.7,
+   "threshold_source": "default (held-out precision never reached the bar)",
+   "precision": 0.444,
+   "recall": 0.8,
+   "f1": 0.571,
+   "tp": 4,
+   "fp": 5,
+   "fn": 1
+  },
+  "retention": {
+   "method": "learned",
+   "examples": 15,
+   "sites_with_examples": 8,
+   "held_out_positives": 15,
+   "threshold": 0.5,
+   "threshold_source": "held-out sites",
+   "precision": 0.909,
+   "recall": 0.667,
+   "f1": 0.769,
+   "tp": 10,
+   "fp": 1,
+   "fn": 5
+  },
+  "security": {
+   "method": "learned",
+   "examples": 8,
+   "sites_with_examples": 8,
+   "held_out_positives": 8,
+   "threshold": 0.5,
+   "threshold_source": "held-out sites",
+   "precision": 1.0,
+   "recall": 0.75,
+   "f1": 0.857,
+   "tp": 6,
+   "fp": 0,
+   "fn": 2
+  },
+  "breach_response": {
+   "method": "learned",
+   "examples": 2,
+   "sites_with_examples": 2,
+   "held_out_positives": 2,
+   "threshold": 0.7,
+   "threshold_source": "default (held-out precision never reached the bar)",
+   "precision": 0.333,
+   "recall": 1.0,
+   "f1": 0.5,
+   "tp": 2,
+   "fp": 4,
+   "fn": 0
+  },
+  "cookies_tracking": {
+   "method": "learned",
+   "examples": 13,
+   "sites_with_examples": 8,
+   "held_out_positives": 13,
+   "threshold": 0.698,
+   "threshold_source": "held-out sites",
+   "precision": 0.818,
+   "recall": 0.692,
+   "f1": 0.75,
+   "tp": 9,
+   "fp": 2,
+   "fn": 4
+  },
+  "lawful_basis": {
+   "method": "learned",
+   "examples": 7,
+   "sites_with_examples": 4,
+   "held_out_positives": 7,
+   "threshold": 0.999,
+   "threshold_source": "held-out sites",
+   "precision": 1.0,
+   "recall": 0.286,
+   "f1": 0.444,
+   "tp": 2,
+   "fp": 0,
+   "fn": 5
+  },
+  "notice_language": {
+   "method": "rule (no training example)",
+   "examples": 0
+  },
+  "children_data": {
+   "method": "rule (no training example)",
+   "examples": 0
+  }
+ }
+}
