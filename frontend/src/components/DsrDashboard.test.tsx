@@ -316,7 +316,8 @@ describe("DsrDashboard: a request whose type is unclear can be set and then cont
 
     const select = screen.getByLabelText("What is this request?");
     const options = within(select).getAllByRole("option").map((o) => (o as HTMLOptionElement).value).filter(Boolean);
-    expect(options).toEqual(["access", "export", "information", "correction", "deletion", "withdraw_consent", "grievance"]);
+    // Nomination was added with the DSR nomination work (commit a8d8c50); the backend implements it end to end (agents/dsr/services/representation_service.py).
+    expect(options).toEqual(["access", "export", "information", "correction", "deletion", "withdraw_consent", "grievance", "nomination"]);
     expect(screen.getByText(/so no search has been run/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Set request type" })).toBeDisabled();
   });

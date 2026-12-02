@@ -52,7 +52,9 @@ def test_only_the_router_and_the_worker_know_about_monitoring():
     # The error monitor (16 Nov 2026) is called from the places that know about a failure: the middleware that sees HTTP errors, and the Enterprise modules that call a model, an embedding API, the vector
     # store or a website. Each is listed here on purpose: a new caller has to be added to this list by a person who knows why.
     allowed = {"api/v1/router.py", "jobs/worker.py", "main.py", "enterprise/analysis/llm.py", "enterprise/api/policy_kb.py", "enterprise/crawl/renderer.py", "enterprise/crawl/runner.py", "enterprise/pipeline.py",
-               "enterprise/policykb/retrieve.py", "enterprise/policykb/sync.py"}
+               "enterprise/policykb/retrieve.py", "enterprise/policykb/sync.py",
+               # Added with the Enterprise crawl and method 3 work (25 Nov 2026): the same use as crawl/runner.py and pipeline.py, recording errors and bot blocks.
+               "enterprise/crawl/inspect.py", "enterprise/method3/service.py"}
     assert importers <= allowed, importers - allowed
 
 

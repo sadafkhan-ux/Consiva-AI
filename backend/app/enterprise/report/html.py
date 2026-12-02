@@ -39,6 +39,7 @@ REASON_LABEL = {
     "homepage_not_loaded": "the entry page did not load", "page_not_loaded": "the entry page did not load", "accept_not_clicked": "Accept could not be given",
     "reject_not_clicked": "Reject could not be given", "control_not_found": "no banner control was found", "click_failed": "the control was found but could not be clicked",
     "no_reopen_control": "no control to reopen the choice was found", "no_withdraw_control": "the reopened dialog offered no control that withdraws consent",
+    "accept_not_confirmed": "Accept was clicked but the banner did not record the choice",
     "banner_or_controls_not_found": "no banner, or one of its controls, was found", "error": "the test could not be completed", "no_preferences_control": "no preferences control was found",
     "no_purpose_choices": "no purpose-by-purpose choices were found", "not_recorded": "no result was recorded for this test",
 }

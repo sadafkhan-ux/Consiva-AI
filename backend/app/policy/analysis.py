@@ -217,7 +217,11 @@ def _html_to_text(html: str) -> str:
     return soup.get_text(separator=" ", strip=True)
 
 
-_HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
+# Hidden by the markup, or drawn so no one can see it: a zero font size, full transparency, or a place far off the page (the same tricks the crawler's reading drops).
+_HIDDEN_STYLE = re.compile(
+    r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:\.0+)?(?:px|em|rem|pt|%)?\s*(?:;|$|!)|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$|!)"
+    r"|(?:left|top|text-indent)\s*:\s*-\d{3,}(?:px|em|rem)",
+    re.IGNORECASE)
 
 
 async def fetch_policy_text(url: str) -> str | None:

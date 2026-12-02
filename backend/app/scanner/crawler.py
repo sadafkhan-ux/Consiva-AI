@@ -399,6 +399,57 @@ _SHADOW_DOM_TEXT_JS = """() => {
     return out.join(' ');
 }"""
 
+#: The reading of a privacy or cookie policy page: _SHADOW_DOM_TEXT_JS without sentences no visitor can see. Used for policy pages only: on other pages the same test
+#: would take out carousel slides and tabs not on screen at that moment, and a banner still fading in, which the consent detection reads (consiva.ai's home page lost
+#: 5,700 of 9,000 characters when it was tried on every page, 2 Dec 2026).
+_POLICY_TEXT_JS = """() => {
+    const SKIP = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE']);
+    function visibleText(root) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+            acceptNode: (n) => {
+                for (let p = n.parentNode; p && p !== root; p = p.parentNode) { if (p.nodeType === 1 && SKIP.has(p.tagName)) return NodeFilter.FILTER_REJECT; }
+                return NodeFilter.FILTER_ACCEPT;
+            },
+        });
+        const parts = [];
+        while (walker.nextNode()) parts.push(walker.currentNode.nodeValue);
+        return parts.join(' ');
+    }
+    function collect(root, depth, out) {
+        if (depth > 6) return;
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+                out.push(visibleText(el.shadowRoot));
+                collect(el.shadowRoot, depth + 1, out);
+            }
+        }
+    }
+    // innerText already leaves out text hidden by display:none, visibility:hidden or the hidden attribute. Text drawn so that no visitor can see it (a zero font
+    // size, full transparency, a clip to nothing, or a place far off the page) is still in it, and is where words addressed to a model are put (audit, 2 Dec 2026).
+    // Such text is taken out once, and only when it is a sentence (40 characters or more): a short screen-reader label ("Opens in a new tab") is left alone, as
+    // the same words may also be shown.
+    function invisible(el) {
+        const cs = getComputedStyle(el);
+        if ((parseFloat(cs.fontSize) || 0) < 2 || parseFloat(cs.opacity) === 0) return true;
+        if (cs.clip === 'rect(0px, 0px, 0px, 0px)' || cs.clipPath === 'inset(50%)') return true;
+        const r = el.getBoundingClientRect();
+        return r.right < -200 || r.bottom < -window.scrollY - 1000 || r.left > document.documentElement.scrollWidth + 200;
+    }
+    let body = document.body.innerText || '';
+    let removed = 0;
+    for (const el of document.body.querySelectorAll('*')) {
+        if (removed >= 100) break;
+        if (SKIP.has(el.tagName) || !invisible(el)) continue;          // the cheap test first: innerText is read only for what is invisible
+        const t = (el.innerText || '').trim();
+        if (t.length < 40 || t.length > 5000) continue;
+        const at = body.indexOf(t);
+        if (at >= 0) { body = body.slice(0, at) + ' ' + body.slice(at + t.length); removed += 1; }
+    }
+    const out = [body];
+    collect(document, 0, out);
+    return out.join(' ');
+}"""
+
 
 async def _guard_navigation(route: Route) -> None:
     """SSRF defense-in-depth (docs: url_safety.py): re-validates every navigation,
@@ -882,13 +933,13 @@ _TEXT_STABLE_READS = 2
 
 async def _settled_text(page: Page, url: str) -> str:
     """The page's rendered text (_SHADOW_DOM_TEXT_JS). For a policy page, the longest of a few readings, taken until the length has not grown for two readings in a row (at most five rereads)."""
-    best = await page.evaluate(_SHADOW_DOM_TEXT_JS)
     if not is_policy_page(url):
-        return best
+        return await page.evaluate(_SHADOW_DOM_TEXT_JS)
+    best = await page.evaluate(_POLICY_TEXT_JS)
     stable = 0
     for _ in range(_TEXT_REREADS):
         await page.wait_for_timeout(_TEXT_REREAD_WAIT_MS)
-        again = await page.evaluate(_SHADOW_DOM_TEXT_JS)
+        again = await page.evaluate(_POLICY_TEXT_JS)
         stable = 0 if len(again) > len(best) * _TEXT_GROWTH else stable + 1
         best = again if len(again) > len(best) else best
         if stable >= _TEXT_STABLE_READS:
