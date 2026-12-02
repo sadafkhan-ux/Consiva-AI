@@ -37,11 +37,24 @@ _KEYWORDS = {
 _ATTR_POLICY = re.compile(r"(privacy|cookie)[-_ ]?(policy|notice|statement)")
 
 
+# Link text longer than this is a sentence, not a link's name. In a sentence "privacy" or "cookie" is an ordinary word: cowrks.com's menu link "Your shared studio for a day. Get more privacy than a lounge
+# or cafe with an Executive Day Pass." (to /executive-day-pass, a 404 page) was taken as the privacy policy (2 Dec 2026). A sentence still names a policy when it says so: "privacy policy", "privacy rights".
+_LINK_NAME_MAX_WORDS = 8
+_POLICY_PHRASE = re.compile(r"\b(privacy|cookies?)\b[\s-]*(policy|policies|notice|statement|rights|settings|preferences|choices|center|centre|charter)\b")
+
+
+def _text_names_a_policy(text: str) -> bool:
+    return len(text.split()) <= _LINK_NAME_MAX_WORDS or _POLICY_PHRASE.search(text) is not None
+
+
 def _classify_link(link: ParsedLink) -> str | None:
     # Every policy word the class/id names (a link merged from two occurrences can carry "ot-cookie-policy-link privacy-notice-link"): the first match alone made it a cookie policy.
     named_by_attrs = " ".join(m.group(1) for m in _ATTR_POLICY.finditer(link.attrs))
-    haystack = f"{link.href.lower()} {link.text.lower()} {named_by_attrs}"
+    text = link.text.lower()
+    # Only the privacy and cookie words need the guard: the terms keywords are already whole phrases.
+    policy_text = text if _text_names_a_policy(text) else ""
     for policy_type, keywords in _KEYWORDS.items():
+        haystack = f"{link.href.lower()} {text if policy_type == 'terms' else policy_text} {named_by_attrs}"
         if any(kw in haystack for kw in keywords):
             return policy_type
     return None

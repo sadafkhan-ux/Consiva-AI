@@ -26,7 +26,11 @@ from app.rules.tracker_catalog import CMP_CATALOG
 logger = logging.getLogger(__name__)
 
 _ACCEPT_HINTS = ("accept all", "allow all", "accept cookies", "i agree", "agree", "accept")
-_REJECT_HINTS = ("reject all", "decline all", "reject non-essential", "deny all", "reject", "decline")
+# The last group is a refusal worded as a narrow accept: "Accept Necessary Cookies" (cowrks.com, 2 Dec 2026) keeps only the cookies the site needs, which is what Reject does. It was not recognised, so
+# a banner offering it was reported as having no reject control. Listed after the plain reject words, so a banner that has both still gets its "Reject all" clicked.
+_REJECT_HINTS = ("reject all", "decline all", "reject non-essential", "deny all", "reject", "decline",
+                 "accept necessary", "accept only necessary", "allow necessary", "allow only necessary", "necessary cookies only", "only necessary", "necessary only",
+                 "accept essential", "essential cookies only", "only essential")
 _MAX_CANDIDATES = 50
 _MAX_FRAMES = 20  # bounds a pathological many-iframe (ad-heavy) page from ballooning search time
 _CLICKABLE_SELECTOR = "button, a[role='button'], [role='button'], input[type='button'], input[type='submit']"
