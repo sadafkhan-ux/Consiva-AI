@@ -440,6 +440,55 @@ async def ingest_pushed_evidence(
     evidence_push_service.assert_subject_matches_case(request, push.subject)
     evidence_push_service.enforce_limits(push)
 
+    run, evidence_rows, ambiguous = await _store_push(
+        db, request, push, actor_user_id=actor_user_id, moment=moment
+    )
+
+    await case_service.transition(
+        db, request, case.SEARCHING, actor_user_id=actor_user_id,
+        audit_action=case.AUDIT_SEARCH_STARTED, detail={"source_name": push.source_name, "mode": "push"},
+    )
+    await case_service.transition(
+        db, request, case.SEARCH_COMPLETED, actor_user_id=actor_user_id,
+        audit_action=case.AUDIT_SEARCH_COMPLETED, error_code=run.error_code, error_detail=run.error_detail,
+        detail={"sources_searched": [push.source_name], "evidence_count": len(evidence_rows), "mode": "push"},
+    )
+
+    if ambiguous:
+        await case_service.transition(
+            db, request, case.REVIEW_REQUIRED, actor_user_id=actor_user_id,
+            audit_action=case.AUDIT_REVIEW_REQUESTED, error_code=case.ERR_MULTIPLE_MATCHES,
+            error_detail=run.error_detail,
+        )
+        return run, None, []
+
+    grants = dict(await grants_for(db, request.org_id))
+    # The pushed source's grant for THIS call's evidence. If Consiva's source_name
+    # collides with an already-authorized connector source, the push grant wins for
+    # the rows this call just wrote -- it is the only grant that actually describes
+    # them (external_execution=True, no write_credential_ref).
+    grants[push.source_name] = evidence_push_service.grant_for_push(push)
+    plan, actions = await planning_service.build_plan(
+        db, request, grants=grants, retention_rules=await retention_rules_for(db, request.org_id),
+    )
+    await case_service.transition(
+        db, request, next_status_after_planning(plan, actions), actor_user_id=actor_user_id,
+        audit_action=case.AUDIT_ACTION_PLANNED,
+        detail={"plan_id": str(plan.id), "action_count": len(actions), "mode": "push"},
+    )
+    return run, plan, actions
+
+
+async def _store_push(
+    db,
+    request: DsrRequest,
+    push: EvidencePush,
+    *,
+    actor_user_id: uuid.UUID | None,
+    moment: datetime,
+) -> tuple[DsrSearchRun, list, bool]:
+    """Store one pushed source: its search run, the encrypted payload, its evidence rows and
+    the audit entry. No case transition and no plan: the caller does those once."""
     run = await dsr_repository.create_search_run(
         db, org_id=request.org_id, request_id=request.id, source_name=push.source_name,
         data_source_id=None,
@@ -505,30 +554,68 @@ async def ingest_pushed_evidence(
         },
     )
 
+    return run, evidence_rows, ambiguous
+
+
+async def ingest_pushed_batch(
+    db,
+    request: DsrRequest,
+    pushes: list[EvidencePush],
+    *,
+    actor_user_id: uuid.UUID | None,
+    now: datetime | None = None,
+) -> tuple[list[DsrSearchRun], DsrActionPlan | None, list[DsrAction]]:
+    """Several sources searched for ONE case at once (Consiva's hub, 2026-11-30): one search
+    run per source, then ONE transition to SEARCH_COMPLETED and ONE plan built with every
+    pushed source's grant. Pushing the sources one call at a time would plan each call with
+    only its own source's grant. All-or-nothing: the gate, the subject and the limits are
+    checked for every source before anything is stored."""
+    moment = now or datetime.now(UTC)
+    if not pushes:
+        raise CaseNotReadyError(f"case {request.reference}: a batch needs at least one source")
+    names = [p.source_name for p in pushes]
+    if len(set(names)) != len(names):
+        raise CaseNotReadyError(f"case {request.reference}: a source appears twice in the batch")
+    await evidence_push_service.assert_case_accepts_push(db, request)
+    for push in pushes:
+        evidence_push_service.assert_subject_matches_case(request, push.subject)
+        evidence_push_service.enforce_limits(push)
+
+    runs: list[DsrSearchRun] = []
+    evidence_count = 0
+    ambiguous = False
+    for push in pushes:
+        run, evidence_rows, amb = await _store_push(
+            db, request, push, actor_user_id=actor_user_id, moment=moment
+        )
+        runs.append(run)
+        evidence_count += len(evidence_rows)
+        ambiguous = ambiguous or amb
+
+    error_code = next((r.error_code for r in runs if r.status == "multiple_matches"), None)
+    error_detail = next((r.error_detail for r in runs if r.status == "multiple_matches"), None)
+    if error_code is None and evidence_count == 0:
+        error_code, error_detail = case.ERR_NO_MATCH, "no record was found in any searched source"
     await case_service.transition(
         db, request, case.SEARCHING, actor_user_id=actor_user_id,
-        audit_action=case.AUDIT_SEARCH_STARTED, detail={"source_name": push.source_name, "mode": "push"},
+        audit_action=case.AUDIT_SEARCH_STARTED, detail={"source_names": names, "mode": "push"},
     )
     await case_service.transition(
         db, request, case.SEARCH_COMPLETED, actor_user_id=actor_user_id,
-        audit_action=case.AUDIT_SEARCH_COMPLETED, error_code=run.error_code, error_detail=run.error_detail,
-        detail={"sources_searched": [push.source_name], "evidence_count": len(evidence_rows), "mode": "push"},
+        audit_action=case.AUDIT_SEARCH_COMPLETED, error_code=error_code, error_detail=error_detail,
+        detail={"sources_searched": names, "evidence_count": evidence_count, "mode": "push"},
     )
-
     if ambiguous:
         await case_service.transition(
             db, request, case.REVIEW_REQUIRED, actor_user_id=actor_user_id,
             audit_action=case.AUDIT_REVIEW_REQUESTED, error_code=case.ERR_MULTIPLE_MATCHES,
-            error_detail=run.error_detail,
+            error_detail=error_detail,
         )
-        return run, None, []
+        return runs, None, []
 
     grants = dict(await grants_for(db, request.org_id))
-    # The pushed source's grant for THIS call's evidence. If Consiva's source_name
-    # collides with an already-authorized connector source, the push grant wins for
-    # the rows this call just wrote -- it is the only grant that actually describes
-    # them (external_execution=True, no write_credential_ref).
-    grants[push.source_name] = evidence_push_service.grant_for_push(push)
+    for push in pushes:
+        grants[push.source_name] = evidence_push_service.grant_for_push(push)
     plan, actions = await planning_service.build_plan(
         db, request, grants=grants, retention_rules=await retention_rules_for(db, request.org_id),
     )
@@ -537,7 +624,7 @@ async def ingest_pushed_evidence(
         audit_action=case.AUDIT_ACTION_PLANNED,
         detail={"plan_id": str(plan.id), "action_count": len(actions), "mode": "push"},
     )
-    return run, plan, actions
+    return runs, plan, actions
 
 
 # ── Execution manifest: POST /requests/{id}/execute's push-mode path ────────────

@@ -634,3 +634,69 @@ async def test_pushed_row_values_never_reach_a_log_line(world, caplog):
         assert "a@b.com" not in record.getMessage()
     # Table/column names and counts are expected to appear -- that is the point.
     assert any("customers" in r.getMessage() for r in caplog.records)
+
+
+# ── Whose record is it? Per-row match strength (2026-12-02) ──────────────────────
+
+FAMILY_TABLE = {
+    "table_name": "customers",
+    "match_count": 3,
+    "columns": ["id", "email", "name"],
+    "identifier_columns": {"email": "email"},
+    "record_key_columns": ["id"],
+    "rows": [
+        {"id": 1, "email": "a@b.com", "name": "Alice Rao"},
+        {"id": 2, "email": "a@b.com", "name": None},
+        {"id": 3, "email": "a@b.com", "name": "Bina Rao"},
+    ],
+    "row_matches": ["corroborated", "single_identifier", "conflicting"],
+    "truncated": False,
+}
+
+
+def test_row_matches_must_name_one_strength_per_row():
+    with pytest.raises(ValidationError, match="one per row"):
+        make_push(tables=[{**FAMILY_TABLE, "row_matches": ["corroborated"]}])
+    with pytest.raises(ValidationError):
+        make_push(tables=[{**FAMILY_TABLE, "row_matches": ["exact", "exact", "exact"]}])
+
+
+def test_evidence_records_how_sure_the_match_is():
+    request = make_request()
+    run = DsrSearchRun(id=uuid.uuid4(), org_id=ORG, request_id=request.id, source_name="legacy-crm",
+                       status="running", match_count=0, distinct_subject_count=0, tables_searched=[])
+    rows = evidence_push_service.evidence_rows_for_push(request, run, make_push(tables=[FAMILY_TABLE]))
+    assert [(r.match_type, r.confidence) for r in rows] == [
+        ("corroborated", 1.0), ("single_identifier", 0.6), ("conflicting", 0.2),
+    ]
+    # A sender that does not say: every row is an exact match, as before.
+    (old,) = evidence_push_service.evidence_rows_for_push(request, run, make_push())
+    assert (old.match_type, old.confidence) == ("exact", 1.0)
+
+
+@pytest.mark.asyncio
+async def test_only_a_corroborated_record_is_disclosed_without_a_reviewer(world):
+    request = make_request(request_type=case.ACCESS)
+    _run, _plan, actions = await dsr_run_service.ingest_pushed_evidence(
+        _DB(), request, make_push(tables=[FAMILY_TABLE]), actor_user_id=USER, now=NOW,
+    )
+    by_id = {a.record_reference["id"]: a for a in actions}
+    assert all(a.operation == case.OP_DISCLOSE for a in actions)
+    assert by_id[1].requires_approval is False
+    assert by_id[2].requires_approval is True and "only" in by_id[2].reason
+    assert by_id[3].requires_approval is True and "someone else" in by_id[3].reason
+    assert request.status == case.APPROVAL_REQUIRED
+
+
+def test_a_rejected_unconfirmed_record_is_left_out_of_the_letter():
+    from app.agents.dsr.services import response_service
+
+    e = [SimpleNamespace(id=i, match_type=m) for i, m in
+         ((1, "corroborated"), (2, "single_identifier"), (3, "conflicting"), (4, "exact"))]
+    actions = [SimpleNamespace(evidence_id=i, status=s) for i, s in
+               ((1, "rejected"), (2, "rejected"), (3, "rejected"), (4, "rejected"))]
+    # A rejected record that WAS confirmed (or matched the old way) is the requester's own,
+    # reported as "reviewed and not changed"; the unconfirmed ones were someone else's.
+    assert response_service._rejected_unconfirmed(e, actions) == {2, 3}
+    approved = [SimpleNamespace(evidence_id=2, status="approved")]
+    assert response_service._rejected_unconfirmed(e, approved) == set()

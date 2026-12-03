@@ -84,6 +84,9 @@ def build_context(evidence, ropa_rows) -> dict:
             "source": row.source_name,
             "tables": hits,
             "purpose": _known(payload.get("purpose")),
+            # Records from the Consiva platform say whether a reviewer confirmed the purpose or
+            # the classifier only proposed it; any other approved record is confirmed.
+            "purpose_status": payload.get("purpose_status") or "confirmed",
             "personal_data_categories": list(payload.get("personal_data_categories") or []),
             "retention": _known(payload.get("retention")),
             "processors": processors,
@@ -111,6 +114,7 @@ def facts(context: dict) -> list[dict]:
             "source": activity["source"],
             "tables": activity["tables"],
             "purpose": activity["purpose"],
+            "purpose_status": activity.get("purpose_status", "confirmed"),
             "recipients": [p["name"] for p in activity["processors"]] + activity["other_recipients"],
             "ropa_record_id": activity["ropa_record_id"],
             "ropa_version": activity["ropa_version"],
@@ -128,7 +132,10 @@ def letter_lines(context: dict) -> list[str]:
         lines.append("How we use this data, and who we share it with:")
         for activity in context["activities"]:
             lines.append(f"  - {activity['processing_activity']} ({', '.join(activity['tables'])})")
-            lines.append(f"      Purpose: {activity['purpose'] or 'not recorded'}")
+            purpose = activity["purpose"] or "not recorded"
+            if activity.get("purpose_status") == "proposed" and activity["purpose"]:
+                purpose += " (our assessment; not yet confirmed by our review)"
+            lines.append(f"      Purpose: {purpose}")
             if activity["personal_data_categories"]:
                 lines.append(f"      Kinds of data: {', '.join(activity['personal_data_categories'])}")
             if activity["retention"]:

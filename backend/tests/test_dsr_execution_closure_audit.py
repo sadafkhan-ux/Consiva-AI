@@ -38,6 +38,7 @@ from tests.test_dsr_connector_security import FakeConnection, _stub_connect, mak
 from tests.test_dsr_end_to_end import (
     NOW,
     ORG,
+    REVIEWER,
     USER,
     FakeDB,
     _open_case,
@@ -149,11 +150,11 @@ async def test_worker_execution_flags_partial_when_one_action_was_rejected(world
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed",
     )
     await approval_service.decide_action(
-        FakeDB(), request, actions[1].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[1].id, reviewer_user_id=REVIEWER,
         decision="rejected", reason="legal hold applies to this record",
     )
     assert actions[1].status == "rejected"
@@ -201,11 +202,11 @@ async def test_complete_route_closes_partially_completed_when_an_action_was_reje
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed",
     )
     await approval_service.decide_action(
-        FakeDB(), request, actions[1].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[1].id, reviewer_user_id=REVIEWER,
         decision="rejected", reason="legal hold applies to this record",
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -258,7 +259,7 @@ async def test_complete_refuses_a_case_that_is_not_at_response_pending(world, mo
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed",
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -309,7 +310,7 @@ async def test_reposting_execute_on_a_push_mode_case_is_refused_at_the_route(wor
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed",
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -367,7 +368,7 @@ async def test_two_queued_connector_executions_of_the_same_action_still_run_once
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed",
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)

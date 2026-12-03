@@ -48,6 +48,8 @@ from app.db.models import (
 NOW = datetime(2026, 9, 12, 12, 0, tzinfo=UTC)
 ORG = uuid.uuid4()
 USER = uuid.uuid4()
+# Not USER: whoever opened a case cannot approve an action that writes to a source.
+REVIEWER = uuid.uuid4()
 
 
 # ── In-memory world ──────────────────────────────────────────────────────────────
@@ -474,7 +476,7 @@ async def test_scenario_2_correction(world, monkeypatch):
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed with the requester by phone", now=NOW,
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -503,7 +505,7 @@ async def test_scenario_3_deletion(world, monkeypatch):
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="identity confirmed; no retention constraint applies", now=NOW,
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -629,7 +631,7 @@ async def test_scenario_7_rejection_blocks_execution(world, monkeypatch):
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="rejected", reason="identity evidence insufficient", now=NOW,
     )
     assert actions[0].status == "rejected"
@@ -655,7 +657,7 @@ async def test_scenario_8_duplicate_execution_performs_the_action_once(world, mo
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed", now=NOW,
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -690,7 +692,7 @@ async def test_scenario_9_worker_restart_resumes_from_persisted_state(world, mon
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     for action in actions:
         await approval_service.decide_action(
-            FakeDB(), request, action.id, reviewer_user_id=USER,
+            FakeDB(), request, action.id, reviewer_user_id=REVIEWER,
             decision="approved", reason="confirmed", now=NOW,
         )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -733,7 +735,7 @@ async def test_execution_re_checks_identity_not_just_the_search(world, monkeypat
     _, actions = await _plan(request)
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="confirmed", now=NOW,
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -968,7 +970,7 @@ async def test_other_classified_case_never_executes_a_mutating_operation(world, 
     await case_service.transition(FakeDB(), request, next_status, actor_user_id=USER)
 
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="reviewed: a genuine no-op, safe to close", now=NOW,
     )
     await case_service.transition(FakeDB(), request, case.APPROVED, actor_user_id=USER)
@@ -1107,7 +1109,7 @@ async def test_scenario_3b_partial_deletion_reports_both_halves(world, monkeypat
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, proposed[0].id, reviewer_user_id=USER,
+        FakeDB(), request, proposed[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="identity confirmed", now=NOW,
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -1158,11 +1160,11 @@ async def test_a_rejected_action_is_not_silently_omitted_from_the_requesters_res
 
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     await approval_service.decide_action(
-        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
         decision="approved", reason="identity confirmed", now=NOW,
     )
     await approval_service.decide_action(
-        FakeDB(), request, actions[1].id, reviewer_user_id=USER,
+        FakeDB(), request, actions[1].id, reviewer_user_id=REVIEWER,
         decision="rejected", reason="requester withdrew this part by phone", now=NOW,
     )
     await case_service.transition(FakeDB(), request, case.APPROVED)
@@ -1182,3 +1184,51 @@ async def test_a_rejected_action_is_not_silently_omitted_from_the_requesters_res
     assert "1 record(s) were reviewed and were NOT changed" in response.body_text
     # The reviewer's internal rejection reason is not the requester-facing text.
     assert "requester withdrew this part by phone" not in response.body_text
+
+
+# ── Separation of duties: the case owner cannot approve its own writes ───────────
+
+@pytest.mark.asyncio
+async def test_the_person_who_opened_a_case_cannot_approve_its_deletion(world, monkeypatch):
+    from app.agents.dsr.errors import SelfApprovalError
+
+    _use_connector(monkeypatch, FakeConnector(matches=[match()]))
+    request = await _open_case("Delete my personal information.")  # opened by USER
+    await _verify(request)
+    await _search(request)
+    _, actions = await _plan(request)
+    assert actions[0].operation == case.OP_DELETE_RECORD
+    await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
+
+    with pytest.raises(SelfApprovalError):
+        await approval_service.decide_action(
+            FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+            decision="approved", reason="self-approval attempt", now=NOW,
+        )
+    assert actions[0].status == "proposed", "a refused approval must not change the action"
+
+    # The owner may still stop it; a second person may approve it.
+    await approval_service.decide_action(
+        FakeDB(), request, actions[0].id, reviewer_user_id=USER,
+        decision="escalated", reason="needs a second reviewer", now=NOW,
+    )
+    approval = await approval_service.decide_action(
+        FakeDB(), request, actions[0].id, reviewer_user_id=REVIEWER,
+        decision="approved", reason="identity confirmed; no retention constraint applies", now=NOW,
+    )
+    assert approval_service.is_approval_current(approval, now=NOW)
+
+
+@pytest.mark.asyncio
+async def test_a_case_keeps_the_requesters_name_when_given(world):
+    named, _ = await case_service.create_case(
+        FakeDB(), org_id=ORG, raw_request="What do you hold about me?",
+        requester_email="ravi@x.test", requester_name="  Ravi   Sharma ",
+        created_by_user_id=USER, now=NOW,
+    )
+    assert named.requester_name == "Ravi Sharma"
+    unnamed, _ = await case_service.create_case(
+        FakeDB(), org_id=ORG, raw_request="What do you hold about me?",
+        requester_email="asha@x.test", created_by_user_id=USER, now=NOW,
+    )
+    assert unnamed.requester_name is None  # optional: searched exactly as before

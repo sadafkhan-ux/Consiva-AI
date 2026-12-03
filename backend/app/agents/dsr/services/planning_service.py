@@ -30,6 +30,11 @@ from app.agents.dsr.connectors.authorization import SourceGrant
 from app.agents.dsr.errors import CaseNotReadyError
 from app.agents.dsr.rules import constraints as rules
 from app.agents.dsr.schemas import case
+from app.agents.dsr.schemas.evidence_push import (
+    MATCH_CONFLICTING,
+    MATCH_SINGLE,
+    UNCONFIRMED_MATCHES,
+)
 from app.db.models import DsrAction, DsrActionPlan, DsrEvidence, DsrRequest
 from app.db.repositories import dsr_repository
 
@@ -213,6 +218,11 @@ def _plan_one(
         # this flow must not skip just because there happens to be nothing destructive
         # to approve.
         or request.request_type in _ALWAYS_HUMAN_TYPES
+        # 2026-12-02: a record found by one identifier alone (a shared family email, a
+        # recycled phone number), or whose other identifier disagrees with the case, may be
+        # someone else's. Disclosing it would hand that person's data to the requester, so
+        # even a read waits for a reviewer to confirm whose record it is.
+        or evidence.match_type in UNCONFIRMED_MATCHES
     )
     return (
         _action(
@@ -281,6 +291,16 @@ def _reason_for(
 ) -> str:
     where = f"{evidence.source_name}.{evidence.table_name}"
     matched = f"matched on {evidence.matched_column} ({evidence.match_type})"
+    if evidence.match_type == MATCH_SINGLE:
+        matched = (
+            f"matched on {evidence.matched_column} only; nothing else on the record confirms "
+            "it is the requester's -- check before it is disclosed or changed"
+        )
+    elif evidence.match_type == MATCH_CONFLICTING:
+        matched = (
+            f"matched on {evidence.matched_column}, but another identifier on the record "
+            "differs from the requester's -- it may belong to someone else"
+        )
     if selection:
         # The requester chose this record by record, so say so -- a reviewer reading
         # the plan needs to know the choice came from the person, not from a rule.

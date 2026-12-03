@@ -86,6 +86,7 @@ async def create_case(
     sla_days: int = DEFAULT_SLA_DAYS,
     now: datetime | None = None,
     representation: dict | None = None,
+    requester_name: str | None = None,
 ) -> tuple[DsrRequest, bool]:
     """Open a case. Returns (case, is_new).
 
@@ -118,6 +119,7 @@ async def create_case(
         requester_reference=(requester_reference or "").strip() or None,
         idempotency_key=idempotency_key,
         created_by_user_id=created_by_user_id,
+        requester_name=" ".join((requester_name or "").split()) or None,
         **(representation or {}),
     )
     if representation and representation.get("requester_role", case.ROLE_SELF) != case.ROLE_SELF:

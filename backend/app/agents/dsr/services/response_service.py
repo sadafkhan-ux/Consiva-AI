@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.dsr.errors import CaseNotReadyError, IdentityRequiredError
 from app.agents.dsr.rules import constraints as rules
 from app.agents.dsr.schemas import case
+from app.agents.dsr.schemas.evidence_push import UNCONFIRMED_MATCHES
 from app.agents.dsr.services import (
     identity_service,
     processing_context_service,
@@ -105,6 +106,13 @@ async def build_response(
     actions = (
         await dsr_repository.list_actions(db, plan.id, request.org_id) if plan else []
     )
+    # A record found by one identifier only, or with a disagreeing one, whose action a reviewer
+    # rejected is taken as someone else's: the letter neither counts nor describes it, and it
+    # is not reported as "reviewed and not changed" either (that would still say it exists).
+    others = _rejected_unconfirmed(evidence, actions)
+    if others:
+        evidence = [e for e in evidence if e.id not in others]
+        actions = [a for a in actions if a.evidence_id not in others]
 
     nomination = (
         await dsr_repository.get_nomination_for_request(db, request.id, request.org_id)
@@ -154,6 +162,16 @@ async def build_response(
         },
     )
     return response
+
+
+def _rejected_unconfirmed(evidence, actions) -> set:
+    """Evidence ids of unconfirmed matches (single identifier / conflicting) whose action a
+    reviewer rejected: not the requester's records."""
+    rejected = {a.evidence_id for a in actions if a.status == "rejected"}
+    return {
+        e.id for e in evidence
+        if e.id in rejected and getattr(e, "match_type", None) in UNCONFIRMED_MATCHES
+    }
 
 
 def _collect_facts(evidence, runs, executions, actions) -> list[dict]:

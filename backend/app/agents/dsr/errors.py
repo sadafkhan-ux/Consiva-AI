@@ -130,6 +130,14 @@ class AdminRequiredError(DsrError):
     status_code = 403
 
 
+class SelfApprovalError(DsrError):
+    """The person who opened a case tried to approve an action that writes to a source
+    (correct, anonymise, delete). A permission failure about WHO is deciding, so 403 like
+    AdminRequiredError, not a 409 about the case's state."""
+
+    status_code = 403
+
+
 class ActionBlockedError(DsrError):
     status_code = 409
     code = case.ERR_ACTION_BLOCKED

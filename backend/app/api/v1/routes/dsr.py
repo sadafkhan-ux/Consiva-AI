@@ -42,6 +42,7 @@ from app.agents.dsr.errors import (
 )
 from app.agents.dsr.schemas import case as case_vocab
 from app.agents.dsr.schemas.evidence_push import EvidencePush
+from app.agents.dsr.services import platform_records_service
 from app.agents.dsr.services import (
     approval_service,
     case_service,
@@ -75,6 +76,9 @@ class DsrCreate(BaseModel):
     requester_email: str | None = Field(default=None, max_length=320)
     requester_phone: str | None = Field(default=None, max_length=40)
     requester_reference: str | None = Field(default=None, max_length=200)
+    # Optional (migration 0068): the person's name, used to tell their records from someone
+    # else's that share an email or phone. Without it, such matches go to a reviewer.
+    requester_name: str | None = Field(default=None, max_length=200)
     idempotency_key: str | None = Field(default=None, max_length=200)
     # Opening a second case while one is still open for the same requester is allowed only with a
     # reason, which is written to the audit trail. A case imported with an idempotency_key (the
@@ -287,6 +291,7 @@ def _case_response(request, *, identity_status: str | None = None) -> dict:
         "requester_email": request.requester_email,
         "requester_phone": request.requester_phone,
         "requester_reference": request.requester_reference,
+        "requester_name": getattr(request, "requester_name", None),
         "error_code": request.error_code,
         "error_detail": request.error_detail,
         "identity_status": identity_status,
@@ -358,6 +363,7 @@ async def create_request(
         requester_email=payload.requester_email,
         requester_phone=payload.requester_phone,
         requester_reference=payload.requester_reference,
+        requester_name=payload.requester_name,
         idempotency_key=payload.idempotency_key,
         created_by_user_id=uuid.UUID(user.user_id),
         audit_extra=audit_extra,
@@ -842,6 +848,49 @@ async def push_evidence(
     return {
         "search_run_id": str(run.id),
         "evidence_count": run.match_count,
+        "case": await _case_with_identity(db, request),
+        "plan": (await _plan_response(db, request, org_id)) if plan is not None else None,
+    }
+
+
+# Several sources searched at once (Consiva's integration hub, 2026-11-30). Bounded: the number of
+# sources, and the raw body at that many single pushes' worth of bytes.
+MAX_SOURCES_PER_BATCH = 50
+
+
+class EvidenceBatch(BaseModel):
+    pushes: list[EvidencePush] = Field(min_length=1, max_length=MAX_SOURCES_PER_BATCH)
+
+
+@router.post("/requests/{request_id}/evidence/batch", status_code=status.HTTP_201_CREATED)
+async def push_evidence_batch(
+    request_id: uuid.UUID,
+    http_request: Request,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Evidence from several sources for one case, in one call: one search run per source and
+    ONE plan built with every source's grant (one push per call would plan each call with only
+    its own source). The same gates as /evidence, checked for every source before anything is
+    stored. Each push's limits are its own."""
+    raw = await http_request.body()
+    ceiling = evidence_push_service.MAX_PUSH_PAYLOAD_BYTES * MAX_SOURCES_PER_BATCH
+    if len(raw) > ceiling:
+        raise EvidenceTooLargeError(f"batch payload is {len(raw)} byte(s); max {ceiling} bytes")
+    try:
+        batch = EvidenceBatch.model_validate_json(raw)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+    org_id = uuid.UUID(user.org_id)
+    request = await case_service.get_case_or_raise(db, request_id, org_id)
+    runs, plan, _actions = await dsr_run_service.ingest_pushed_batch(
+        db, request, batch.pushes, actor_user_id=uuid.UUID(user.user_id),
+    )
+    await db.commit()
+    return {
+        "search_run_ids": [str(r.id) for r in runs],
+        "evidence_count": sum(r.match_count or 0 for r in runs),
         "case": await _case_with_identity(db, request),
         "plan": (await _plan_response(db, request, org_id)) if plan is not None else None,
     }
@@ -1551,6 +1600,23 @@ async def list_case_notifications(
 # validation, no audit entry, and no way for an administrator to see what a source was
 # actually permitted to do. Both are admin-only: they decide what the agent may read
 # and what it may erase.
+
+@router.put("/processing-records")
+async def put_processing_records(
+    payload: platform_records_service.PlatformRecords,
+    user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """The platform's record of processing for one source (the Purpose Classifier's
+    reviewer-confirmed purposes), stored as approved ROPA records so access letters (s.11(1))
+    and processor tasks can use them. Administrators only."""
+    _require_admin(user)
+    out = await platform_records_service.sync(
+        db, uuid.UUID(user.org_id), payload, actor_user_id=uuid.UUID(user.user_id)
+    )
+    await db.commit()
+    return {"source_name": payload.source_name, **out}
+
 
 def _require_admin(user: CurrentUser) -> None:
     """Configuration changes what the agent is allowed to touch, so they are not

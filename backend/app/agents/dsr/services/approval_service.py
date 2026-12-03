@@ -29,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.dsr.errors import CaseNotReadyError, DsrNotFoundError
+from app.agents.dsr.errors import CaseNotReadyError, DsrNotFoundError, SelfApprovalError
 from app.agents.dsr.schemas import case
 from app.db.models import DsrApproval, DsrRequest
 from app.db.repositories import dsr_repository
@@ -71,6 +71,12 @@ _AUDIT_ACTION_FOR_DECISION = {
 # without recorded rationale is exactly what the audit trail exists to prevent --
 # the same rule Agent 1 applies to a high-risk finding.
 _REASON_REQUIRED = frozenset({DECISION_REJECTED, DECISION_MORE_INFO, DECISION_ESCALATED, DECISION_EDITED})
+
+# Separation of duties (2026-12-02): an action that changes data at the source (correct,
+# anonymise, delete) must be approved by someone other than the person who opened the
+# case. One user alone could otherwise open, approve and run a deletion. Rejecting,
+# escalating or asking for more information stays open to the case owner.
+_WRITE_OPERATIONS = frozenset({case.OP_UPDATE_FIELD, case.OP_ANONYMIZE_FIELD, case.OP_DELETE_RECORD})
 
 
 def is_approval_current(approval: DsrApproval | None, *, now: datetime | None = None) -> bool:
@@ -137,6 +143,17 @@ async def decide_action(
         raise CaseNotReadyError(
             f"action {action_id} is blocked ({action.blocked_reason}); it cannot be "
             "approved until the underlying constraint is resolved"
+        )
+
+    if (
+        decision in APPROVING_DECISIONS
+        and action.operation in _WRITE_OPERATIONS
+        and request.created_by_user_id is not None
+        and request.created_by_user_id == reviewer_user_id
+    ):
+        raise SelfApprovalError(
+            f"action {action_id} changes data at the source; it must be approved by someone "
+            f"other than the person who opened case {request.reference}"
         )
 
     moment = now or datetime.now(UTC)

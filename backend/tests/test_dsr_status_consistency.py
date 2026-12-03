@@ -25,7 +25,7 @@ from app.db.repositories import dsr_repository
 from app.services import dsr_run_service
 
 from tests.test_dsr_end_to_end import (  # noqa: F401 -- `world` is a pytest fixture
-    ORG, USER, FakeConnector, FakeDB, _open_case, _plan, _search, _use_connector,
+    ORG, REVIEWER, USER, FakeConnector, FakeDB, _open_case, _plan, _search, _use_connector,
     _verify, match, world,
 )
 from tests.test_dsr_execution_closure_audit import _fake_purge, _run_worker_execution_against
@@ -41,7 +41,7 @@ async def _approved_case(monkeypatch, n=1, connector=None):
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     for a in actions:
         await approval_service.decide_action(
-            FakeDB(), request, a.id, reviewer_user_id=USER, decision="approved", reason="ok",
+            FakeDB(), request, a.id, reviewer_user_id=REVIEWER, decision="approved", reason="ok",
         )
     await case_service.transition(FakeDB(), request, case.APPROVED)
     return request, actions, fc

@@ -55,6 +55,7 @@ async def create_request(
     requester_reference: str | None = None,
     idempotency_key: str | None = None,
     created_by_user_id: uuid.UUID | None = None,
+    requester_name: str | None = None,
     **representation,
 ) -> DsrRequest:
     # `representation`: requester_role, representative_* and authority_status (migration 0064);
@@ -63,7 +64,7 @@ async def create_request(
         org_id=org_id, reference=reference, raw_request=raw_request, due_at=due_at,
         requester_email=requester_email, requester_phone=requester_phone,
         requester_reference=requester_reference, idempotency_key=idempotency_key,
-        created_by_user_id=created_by_user_id,
+        created_by_user_id=created_by_user_id, requester_name=requester_name,
         **representation,
     )
     db.add(row)

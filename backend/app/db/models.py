@@ -862,6 +862,8 @@ class DsrRequest(Base):
     requester_email: Mapped[str | None] = mapped_column(String, nullable=True)
     requester_phone: Mapped[str | None] = mapped_column(String, nullable=True)
     requester_reference: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Migration 0068: optional; corroborates an email / phone match (see backend/dsr.py).
+    requester_name: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, nullable=False, default="received")
     error_code: Mapped[str | None] = mapped_column(String, nullable=True)
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)

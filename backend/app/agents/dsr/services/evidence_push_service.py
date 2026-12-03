@@ -39,7 +39,12 @@ from app.agents.dsr.connectors import factory as connector_factory
 from app.agents.dsr.connectors.authorization import SourceGrant
 from app.agents.dsr.errors import CaseNotReadyError, EvidenceTooLargeError
 from app.agents.dsr.schemas import case
-from app.agents.dsr.schemas.evidence_push import EvidencePush, PushedSubject, PushedTable
+from app.agents.dsr.schemas.evidence_push import (
+    MATCH_CONFIDENCE,
+    EvidencePush,
+    PushedSubject,
+    PushedTable,
+)
 from app.agents.dsr.services import identity_service, lifecycle
 from app.agents.ropa.connectors import factory as credential_factory
 from app.agents.ropa.rules import personal_data_rules
@@ -195,17 +200,19 @@ def evidence_rows_for_push(request: DsrRequest, run: DsrSearchRun, push: Evidenc
     rows: list[DsrEvidence] = []
     for table in push.tables:
         matched_column, identifier_kind = _matched_column_and_kind(table)
-        for raw_row in table.rows:
+        for i, raw_row in enumerate(table.rows):
             record_reference = {column: raw_row.get(column) for column in table.record_key_columns}
+            strength = table.row_matches[i] if table.row_matches is not None else None
             rows.append(DsrEvidence(
                 org_id=request.org_id, request_id=request.id, search_run_id=run.id,
                 data_source_id=None, source_name=push.source_name, schema_name=None,
                 table_name=table.table_name, matched_column=matched_column,
                 identifier_kind=identifier_kind,
-                # Consiva already matched these via its own lookup; this agent has
-                # no finer-grained signal than "it matched", so every pushed row is
-                # recorded as an exact match.
-                match_type="exact", confidence=1.0,
+                # Consiva matched these via its own lookup. Since 2026-12-02 it also says
+                # how sure it is per row (row_matches); a push without it is recorded as
+                # an exact match, as before.
+                match_type=strength or "exact",
+                confidence=MATCH_CONFIDENCE[strength] if strength else 1.0,
                 record_reference=record_reference, record_snapshot=dict(raw_row),
                 ropa_category=category_for(table.table_name, matched_column),
             ))

@@ -20,13 +20,27 @@ MAX_ROWS_PER_TABLE, MAX_ROWS_PER_PUSH, MAX_PUSH_PAYLOAD_BYTES there.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.agents.dsr.connectors.authorization import IDENTIFIER_KINDS
 from app.agents.dsr.connectors.base import validate_identifier
 from app.agents.ropa.schemas.payload import clean_source_name
+
+# How sure the sender is that a pushed row is the requester's own (backend/dsr.py):
+#   corroborated       the identifier searched by AND a second one (name, or the other of
+#                      email / phone) agree with the case
+#   single_identifier  only the identifier searched by was there to check
+#   conflicting        the identifier matched but a second one on the row disagrees
+MATCH_CORROBORATED = "corroborated"
+MATCH_SINGLE = "single_identifier"
+MATCH_CONFLICTING = "conflicting"
+RowMatch = Literal["corroborated", "single_identifier", "conflicting"]
+# Matches a reviewer must confirm before the record is disclosed or changed.
+UNCONFIRMED_MATCHES = frozenset({MATCH_SINGLE, MATCH_CONFLICTING})
+# Recorded as dsr_evidence.confidence; anything below 1.0 needs a reviewer (planning_service).
+MATCH_CONFIDENCE = {MATCH_CORROBORATED: 1.0, MATCH_SINGLE: 0.6, MATCH_CONFLICTING: 0.2}
 
 
 class PushedSubject(BaseModel):
@@ -90,6 +104,13 @@ class PushedTable(BaseModel):
         default=False,
         description="True if more rows matched than were sent; routes the case to REVIEW_REQUIRED.",
     )
+    # Optional, one per row in `rows` order. Omitted = every row is taken as an exact match
+    # (the behaviour before 2026-12-02).
+    row_matches: list[RowMatch] | None = Field(
+        default=None,
+        description="Per row: corroborated | single_identifier | conflicting. Rows that are not "
+                    "corroborated need a reviewer before anything is disclosed or changed.",
+    )
 
     @field_validator("table_name")
     @classmethod
@@ -143,6 +164,12 @@ class PushedTable(BaseModel):
                     f"{self.table_name}: a row is missing record_key_columns "
                     f"{missing_key}, needed to address it later"
                 )
+
+        if self.row_matches is not None and len(self.row_matches) != len(self.rows):
+            raise ValueError(
+                f"{self.table_name}: row_matches has {len(self.row_matches)} entries for "
+                f"{len(self.rows)} row(s); there must be one per row"
+            )
 
         if not self.truncated and self.match_count != len(self.rows):
             raise ValueError(

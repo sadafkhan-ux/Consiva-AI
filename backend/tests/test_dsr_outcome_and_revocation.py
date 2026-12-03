@@ -24,6 +24,7 @@ from app.db.repositories import dsr_repository, ropa_repository
 from app.services import audit_service, dsr_run_service
 from tests.test_dsr_end_to_end import (  # noqa: F401 -- `world` is a pytest fixture
     ORG,
+    REVIEWER,
     USER,
     FakeConnector,
     FakeDB,
@@ -140,7 +141,7 @@ async def _approved(monkeypatch, n=1, connector=None):
     await case_service.transition(FakeDB(), request, case.APPROVAL_REQUIRED)
     for a in actions:
         await approval_service.decide_action(
-            FakeDB(), request, a.id, reviewer_user_id=USER, decision="approved", reason="ok",
+            FakeDB(), request, a.id, reviewer_user_id=REVIEWER, decision="approved", reason="ok",
         )
     await case_service.transition(FakeDB(), request, case.APPROVED)
     return request, actions
