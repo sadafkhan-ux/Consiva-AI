@@ -75,10 +75,14 @@ def names_language_option(value: str) -> bool:
 
 # ---- durations --------------------------------------------------------------------------------------------------------------------------------------------------------
 
-_NUMWORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
-             "forty-five": 45, "fortyfive": 45, "sixty": 60, "ninety": 90, "a": 1, "an": 1}
+_NUMWORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "fourteen": 14, "fifteen": 15, "twenty": 20,
+             "twenty-one": 21, "twenty one": 21, "twenty-four": 24, "twenty four": 24, "thirty": 30, "forty": 40, "forty-five": 45, "forty five": 45, "fortyfive": 45,
+             "forty-eight": 48, "forty eight": 48, "sixty": 60, "seventy-two": 72, "seventy two": 72, "ninety": 90, "a": 1, "an": 1}
 _UNIT_DAYS = {"hour": 1 / 24, "day": 1, "week": 7, "month": 30, "year": 365}
-_DURATION = re.compile(r"(?<![A-Za-z0-9.])(?P<n>\d+(?:\.\d+)?|" + "|".join(sorted(_NUMWORDS, key=len, reverse=True)) + r")\s*(?:\(\s*\d+\s*\)\s*)?(?:[-\s](?:working|business|calendar|consecutive)\s+)?\s*(?P<u>hours?|days?|weeks?|months?|years?)\b", re.I)
+# Number words are matched whole and only where a number starts ("two" is never read inside "seventy-two", nor "five" inside "forty five"), and a hyphen may join the
+# number to its unit ("a 30-day period"). Those three read as 2 hours, 5 days and nothing (the 5-page scanner's audit found the same in its own parser, 2 Dec 2026).
+_DURATION = re.compile(r"(?<![A-Za-z0-9.\-])(?<!forty )(?<!twenty )(?<!seventy )(?P<n>\d+(?:\.\d+)?|" + "|".join(re.escape(w) for w in sorted(_NUMWORDS, key=len, reverse=True))
+                       + r")[\s-]*(?:\(\s*\d+\s*\)\s*)?(?:[-\s](?:working|business|calendar|consecutive)\s+)?\s*(?P<u>hours?|days?|weeks?|months?|years?)\b", re.I)
 
 
 def parse_days(text: str) -> list[float]:
@@ -177,5 +181,22 @@ def policy_mentions(kind: str, text_lower: str) -> bool:
 
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-PHONE = re.compile(r"(?:\+?\d[\d\s().-]{7,}\d)")
+_PHONE_RUN = re.compile(r"(?:\+?\d[\d\s().-]{7,}\d)")
+_DATE_LIKE = re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b|\b(?:19|20)\d{2}\s*[-–]\s*(?:19|20)\d{2}\b")
+
+
+class _PhonePattern:
+    """PHONE.search(text): a run of digits that can be dialled, at least ten digits and not a date, a span of years or a version number. The bare digit-run pattern
+    matched "01.04.2024", "2019 - 2025" and "2.3.1.4.5", so a policy that names an officer and a date counted as giving a contact (the 5-page scanner's audit found the
+    same, 2 Dec 2026)."""
+
+    def search(self, text: str):
+        for m in _PHONE_RUN.finditer(text or ""):
+            run = m.group(0)
+            if len(re.sub(r"\D", "", run)) >= 10 and not _DATE_LIKE.search(run) and not re.fullmatch(r"\d+(?:\.\d+){2,}", run.strip()):
+                return m
+        return None
+
+
+PHONE = _PhonePattern()
 URL = re.compile(r"https?://|www\.|[A-Za-z0-9-]+\.(?:com|in|org|net|io|co|gov|ai)/", re.I)

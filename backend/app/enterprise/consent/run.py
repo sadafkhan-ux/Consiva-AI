@@ -21,6 +21,7 @@ from playwright.async_api import Page
 
 from app.enterprise.crawl.page_inspect import normalize_cookies, summarise_requests
 from app.scanner.consent_interactor import click_accept, click_reject, confirm_interaction_completed, pass_consent_gate
+from app.scanner.crawler import _consent_tool_on_page, _jar_snapshot
 from app.scanner.purposes import run_purpose_test
 from app.scanner.reject_and_compare import run_button_comparison, run_reject_persistence
 from app.scanner.withdrawal import non_essential_requests, run_withdrawal_test
@@ -28,6 +29,9 @@ from app.scanner.withdrawal import non_essential_requests, run_withdrawal_test
 logger = logging.getLogger(__name__)
 
 SETTLE_MS = 3000
+#: How long the page is watched after the Accept or Reject click: five seconds, as the 5-page scanner and the withdrawal test watch (a tag that batches its hits may send
+#: one a few seconds after the click; 2 Dec 2026).
+AFTER_CLICK_MS = 5000
 NAV_TIMEOUT_MS = 30_000
 MAX_PARALLEL = 3
 BANNER_TEXT_MAX = 6000
@@ -122,17 +126,33 @@ async def observe_state(make_context, goto, root_url: str, *, accept: bool) -> d
             base = {**base, "consent_gate": gate, "gate_text": before_gate}
         banner_text = await _banner_text(page)                       # the banner about to be clicked, before the click closes it
         # What counts is everything requested from the moment of the click: a tag released by Accept fires at once, not after a pause.
-        mark = len(records)
+        mark, jar_at_click = len(records), await _jar_snapshot(context)
         clicked = await (click_accept if accept else click_reject)(page)
+        if clicked == "click_failed" or (clicked == "not_found" and await _consent_tool_on_page(page, records)):
+            # Last try on a fresh load of the page, as the 5-page scanner does: a consent tool drawn late on a busy machine was missed (2 Dec 2026). The context is
+            # still a first-time visit: nothing was chosen.
+            await page.reload(wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
+            try:
+                await page.wait_for_load_state("load", timeout=15_000)
+            except Exception:
+                pass
+            await page.wait_for_timeout(SETTLE_MS)
+            await pass_consent_gate(page)
+            banner_text = await _banner_text(page) or banner_text
+            mark, jar_at_click = len(records), await _jar_snapshot(context)
+            clicked = await (click_accept if accept else click_reject)(page)
         if clicked != "clicked":
             return {**base, "reason": "control_not_found" if clicked == "not_found" else "click_failed", "banner_text": banner_text}
         confirmed = await confirm_interaction_completed(page, accept=accept)
-        await page.wait_for_timeout(SETTLE_MS)
+        await page.wait_for_timeout(AFTER_CLICK_MS)
         after = records[mark:]
         site = urlparse(root_url).netloc
+        # Only the cookies the choice brought: set, or given a new value, after the click. A cookie stored on load and left unchanged is the page load's (before a
+        # choice), not this choice's (as in the 5-page scanner, 2 Dec 2026).
+        jar = [c for c in await context.cookies() if jar_at_click.get((c.get("name"), c.get("domain"), c.get("path"))) != c.get("value")]
         return {
             **base, "tested": True, "confirmed": bool(confirmed), "page_url": root_url, "banner_text": banner_text,
-            "cookies": normalize_cookies(await context.cookies(), root_url, state),
+            "cookies": normalize_cookies(jar, root_url, state),
             "non_essential": non_essential_requests(after, site), "requests": summarise_requests([{"url": u, "type": t} for u, t in after], root_url, state),
         }
     except Exception as exc:

@@ -8,6 +8,7 @@ by the existing SSRF guard before the request leaves.
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
@@ -16,7 +17,29 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from app.enterprise.crawl import page_inspect
 from app.scanner.page_parser import parse_page
+from app.scanner.url_normalize import is_policy_page
 from app.scanner.url_safety import assert_safe_url
+
+#: The sentences (40 characters or more) on the page that no visitor can see: a font size under 2px, full transparency, a clip to nothing, or a place far off the page.
+#: innerText already leaves out display:none and visibility:hidden. A short screen-reader label is left alone, as the same words may also be shown.
+_INVISIBLE_SENTENCES_JS = """() => {
+  const SKIP = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE']);
+  const invisible = (el) => {
+    const cs = getComputedStyle(el);
+    if ((parseFloat(cs.fontSize) || 0) < 2 || parseFloat(cs.opacity) === 0) return true;
+    if (cs.clip === 'rect(0px, 0px, 0px, 0px)' || cs.clipPath === 'inset(50%)') return true;
+    const r = el.getBoundingClientRect();
+    return r.right < -200 || r.bottom < -window.scrollY - 1000 || r.left > document.documentElement.scrollWidth + 200;
+  };
+  const out = [];
+  for (const el of (document.body ? document.body.querySelectorAll('*') : [])) {
+    if (out.length >= 100) break;
+    if (SKIP.has(el.tagName) || !invisible(el)) continue;
+    const t = (el.innerText || '').trim();
+    if (t.length >= 40 && t.length <= 5000) out.push(t);
+  }
+  return out;
+}"""
 
 SETTLE_MS = 1200
 LOAD_WAIT_MS = 5000
@@ -133,8 +156,30 @@ async def render(context: BrowserContext, url: str, *, timeout_ms: int = 30_000,
                 dom = await page_inspect.collect_dom(page, site_url or url)
             except Exception as exc:
                 scroll = scroll or {"error": f"{type(exc).__name__}: {exc}"[:200]}
-        html = await page.content()
-        text = await page.evaluate("document.body ? document.body.innerText : ''")
+        try:
+            html = await page.content()
+            text = await page.evaluate("document.body ? document.body.innerText : ''")
+        except Exception as exc:
+            # A page that sends itself elsewhere while it is read (a language chooser setting location.href) destroys the page being read; the page it went to is waited
+            # for and read once, as the 5-page scanner now does (2 Dec 2026). Any other error is raised as before.
+            if not re.search(r"context was destroyed|because of a navigation|frame was detached", str(exc), re.I):
+                raise
+            try:
+                await page.wait_for_load_state("load", timeout=15_000)
+            except PlaywrightTimeout:
+                pass
+            await page.wait_for_timeout(settle_ms)
+            html = await page.content()
+            text = await page.evaluate("document.body ? document.body.innerText : ''")
+        if is_policy_page(url):
+            # On a policy page, sentences drawn so no visitor can see them are taken out, once each (the 5-page scanner's reading of policy pages, 2 Dec 2026).
+            try:
+                for hidden in await page.evaluate(_INVISIBLE_SENTENCES_JS):
+                    at = text.find(hidden)
+                    if at >= 0:
+                        text = text[:at] + " " + text[at + len(hidden):]
+            except Exception:
+                pass
         title = await page.title()
         headers = await response.all_headers() if response else {}
         cookies = await context.cookies() if inspect else []

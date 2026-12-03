@@ -115,6 +115,21 @@ def is_soft_404(title: str | None, text: str, http_status: int | None) -> bool:
 
 # ---- forms ----------------------------------------------------------------------------------------------------------------------------------------------------------
 
+# The words of a consent box: the 5-page scanner's list (scoring/domain_score._CONSENT_LIKE), with "allow", "authorise" and "permission".
+_CONSENT_LIKE = re.compile(r"agree|consent|terms|privacy|policy|subscribe|newsletter|marketing|promotion|updates|offers|contact me|opt[-\s]?in|accept|allow|authori[sz]|permission", re.I)
+
+
+def _is_consent_control(field: dict, form: dict) -> bool:
+    """A checkbox worded as consent. Any checkbox counted, so a "Remember me" box made a form look as if it asked for consent (the 5-page scanner's audit, 2 Dec 2026).
+    A checkbox whose own label was not captured (its words sit in a span beside it) counts when the form's own text speaks of consent."""
+    if field.get("type") != "checkbox":
+        return False
+    own = f"{field.get('label') or ''} {field.get('name') or ''} {field.get('id') or ''}"
+    if _CONSENT_LIKE.search(own):
+        return True
+    return not (field.get("label") or "").strip() and bool(_CONSENT_LIKE.search(f"{form.get('text') or ''} {form.get('label_text') or ''}"))
+
+
 def normalize_forms(raw: list[dict], page_url: str) -> list[dict]:
     """Forms as the page described them, with what they collect named. Whether a form is a data collection is kept apart from whether it explains itself: both are recorded, and
     neither is judged here."""
@@ -126,7 +141,7 @@ def normalize_forms(raw: list[dict], page_url: str) -> list[dict]:
             "index": i, "page_url": page_url, "action": action, "action_host": (urlparse(action).hostname or "").lower(), "method": (f.get("method") or "get").lower(),
             "fields": fields, "hidden_field_count": len(f.get("fields", [])) - len(fields),
             "collects": sorted({k for k in (_collects(x) for x in fields) if k}),
-            "consent_controls": [x for x in fields if x.get("type") == "checkbox"],
+            "consent_controls": [x for x in fields if _is_consent_control(x, f)],
             # Checkboxes and radios the page ships already ticked, and the label text near the form: read by the text analysis (C3, N8), never judged here.
             "preticked": [x for x in fields if x.get("type") in ("checkbox", "radio") and x.get("checked")],
             "privacy_link": bool(f.get("privacy_link")), "text": (f.get("text") or "")[:600], "label_text": (f.get("label_text") or "")[:800],
