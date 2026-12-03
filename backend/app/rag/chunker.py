@@ -118,6 +118,80 @@ def _split_with_overlap(text: str, max_chars: int, overlap_chars: int) -> list[t
     return pieces
 
 
+# ── Numbered provisions of an Act or Rules ─────────────────────────────────────────────────────────────────────────────────────────
+# An Act's sections and the Rules' rules do not start with the word "Section" or "Rule": they start with their number ("8. (1) A Data Fiduciary shall ...",
+# "3. Notice given by Data Fiduciary to Data Principal.—(1) ..."), which the heading pattern above cannot see, so the stored labels were a chapter at best and a
+# cross-reference at worst ("section 8, to direct any urgent remedial ..."). A numbered line is taken as a provision only when its number follows the last one
+# taken (a footnote "1." under section 43 is not section 1), and never on a table of contents (a page among the first five with a dozen or more numbered lines).
+_NUMBERED_LINE_RE = re.compile(r"(?m)^[ \t]*(\d{1,3})([A-Z]{0,2})\.[ \t]*([^\n]{0,220})")
+_SCHEDULE_LINE_RE = re.compile(r"(?m)^[ \t]*((?:FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\s+SCHEDULE)[ \t]*$")
+# "Notice given by Data Fiduciary to Data Principal.—(1)": the provision's own title, before the dash that opens its text.
+_PROVISION_TITLE_RE = re.compile(r"^([A-Z][^.\n—–]{3,120}?)\.\s?[—–-]")
+_MAX_NUMBER_STEP = 12          # sections omitted from an Act leave gaps (IT Act 48 to 50); a larger jump is not the next provision
+_CONTENTS_PAGE_LINES = 12
+_CONTENTS_FIRST_PAGES = 5
+
+
+def provision_kind(source_type: str, title: str = "") -> str | None:
+    """"Section" for an Act, "Rule" for the Rules, None for anything else (a notification, guidance), which keeps the heading pattern alone."""
+    if source_type == "dpdp_rules":
+        return "Rule"
+    if source_type == "dpdp_act" or re.search(r"\bAct\b", title):
+        return "Section"
+    return None
+
+
+def _mostly_latin(text: str) -> bool:
+    return bool(text) and sum(ch.isascii() for ch in text) / len(text) >= 0.6
+
+
+def provision_markers(pages: list[dict], kind: str | None) -> list[tuple[int, int, str]]:
+    """(page index, offset in the page's stripped text, label) for every provision start, in document order. `pages` are already boilerplate-stripped.
+    A bilingual document (the Rules: Hindi, then English) starts counting again with each language."""
+    if kind not in ("Section", "Rule"):
+        return []
+    markers: list[tuple[int, int, str]] = []
+    prev, prev_suffix, in_schedules, language = 0, "", False, None
+    for index, page in enumerate(pages):
+        text = page["text"].strip()
+        latin = _mostly_latin(text)
+        if latin != language:
+            language, prev, prev_suffix, in_schedules = latin, 0, "", False
+        numbered = list(_NUMBERED_LINE_RE.finditer(text))
+        if kind == "Section" and index < _CONTENTS_FIRST_PAGES and len(numbered) >= _CONTENTS_PAGE_LINES:
+            markers.append((index, 0, "Arrangement of sections"))
+            continue
+        events = sorted([(m.start(), "n", m) for m in numbered] + [(m.start(), "s", m) for m in _SCHEDULE_LINE_RE.finditer(text)], key=lambda e: e[0])
+        for offset, what, m in events:
+            if what == "s":
+                in_schedules = True
+                markers.append((index, offset, m.group(1).title()))
+                continue
+            if in_schedules:
+                continue
+            number, suffix = int(m.group(1)), m.group(2)
+            if prev < number <= prev + _MAX_NUMBER_STEP or (number == prev and suffix > prev_suffix):
+                title = _PROVISION_TITLE_RE.match((m.group(3) or "").strip()) if latin else None
+                markers.append((index, offset, f"{kind} {number}{suffix}" + (f" — {title.group(1).strip()}" if title else "")))
+                prev, prev_suffix = number, suffix
+            elif kind == "Rule" and number == 1 and prev >= 5:
+                # The rules have ended and the schedules begin; in the Hindi text their headings cannot be read, so they are named generically.
+                in_schedules = True
+                markers.append((index, offset, "Schedule"))
+    return markers
+
+
+def provision_at(markers: list[tuple[int, int, str]], page_index: int, offset: int) -> str | None:
+    """The provision in force at this place: the last marker at or before it, carried over from earlier pages."""
+    found = None
+    for m_page, m_offset, label in markers:
+        if (m_page, m_offset) <= (page_index, offset):
+            found = label
+        else:
+            break
+    return found
+
+
 def _nearest_heading(text: str, upto_offset: int) -> str | None:
     """Last Section/Rule/Chapter heading at or before `upto_offset` in `text`."""
     best: str | None = None
@@ -128,14 +202,20 @@ def _nearest_heading(text: str, upto_offset: int) -> str | None:
     return best
 
 
-def chunk_pages(pages: list[dict], *, max_chars: int = 1500, overlap_chars: int = 200) -> list[Chunk]:
+def section_label(markers: list[tuple[int, int, str]], page_index: int, stripped_page: str, offset: int) -> str | None:
+    """The label for a place in a document: the numbered provision in force there, else the heading pattern's match on the page."""
+    return provision_at(markers, page_index, offset) or _nearest_heading(stripped_page, offset)
+
+
+def chunk_pages(pages: list[dict], *, max_chars: int = 1500, overlap_chars: int = 200, kind: str | None = None) -> list[Chunk]:
     """`pages`: [{"page_number": int, "text": str}, ...] from a loader. Chunks never
     span multiple pages, so each chunk's `metadata.page_number` is unambiguous.
     `metadata.section` is a best-effort heading match — None when nothing was
-    confidently detected, never guessed."""
+    confidently detected, never guessed. `kind` ("Section" or "Rule", see provision_kind) also reads numbered provisions."""
     pages = _strip_boilerplate_lines(pages)
+    markers = provision_markers(pages, kind)
     chunks: list[Chunk] = []
-    for page in pages:
+    for page_index, page in enumerate(pages):
         stripped = page["text"].strip()
         for piece, offset in _split_with_overlap(page["text"], max_chars, overlap_chars):
             if not is_readable_text(piece):
@@ -148,7 +228,7 @@ def chunk_pages(pages: list[dict], *, max_chars: int = 1500, overlap_chars: int 
                     "page_number": page["page_number"],
                     # The heading in force at the middle of the chunk, where most of its text sits. The heading reached by the chunk's END labelled a chunk about
                     # Section 6 (consent) "Section 7" when the next heading began in its last lines, so a finding cited the wrong section (audit, 2 Dec 2026).
-                    "section": _nearest_heading(stripped, offset + len(piece) // 2),
+                    "section": section_label(markers, page_index, stripped, offset + len(piece) // 2),
                 },
             ))
     return chunks

@@ -18,7 +18,7 @@ from pathlib import Path
 from app.db.models import KnowledgeChunk, KnowledgeDocument
 from app.db.session import async_session_factory
 from app.llm.client import NvidiaLLMClient
-from app.rag.chunker import chunk_pages
+from app.rag.chunker import chunk_pages, provision_kind
 from app.rag.embedder import embed_chunks
 from app.rag.loaders.pdf_loader import load_pdf
 
@@ -31,7 +31,7 @@ async def ingest_document(
     path: Path, *, title: str, source_type: str, approve: bool = False, version: str | None = None
 ) -> str:
     pages = load_pdf(path)
-    chunks = chunk_pages(pages)
+    chunks = chunk_pages(pages, kind=provision_kind(source_type, title))
     if not chunks:
         raise ValueError(f"No extractable text in {path}")
 
