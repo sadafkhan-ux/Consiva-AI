@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 from lxml import etree
 from playwright.async_api import BrowserContext
 
+from app.ml_five_page.scanner.url_safety import assert_safe_url
+
 logger = logging.getLogger(__name__)
 
 # Bounds. A sitemap is attacker-controlled input from the scanned site, so every
@@ -84,6 +86,13 @@ def _extract(xml_bytes: bytes) -> tuple[list[str], list[str]]:
 
 
 async def _fetch(context: BrowserContext, url: str) -> bytes | None:
+    # The address check every navigation and the robots.txt fetch already pass. A sitemap address comes from the scanned site (robots.txt or a sitemap index), and a host
+    # of the same registered domain can resolve to an internal or cloud-metadata address; `context.request` is not covered by the browser's own guard (audit, 2 Dec 2026).
+    try:
+        await assert_safe_url(url)
+    except Exception as exc:  # noqa: BLE001 -- an unsafe or unresolvable sitemap is skipped, never fetched
+        logger.warning("Ignoring sitemap %s: %s", url, exc)
+        return None
     try:
         response = await context.request.get(url, timeout=_FETCH_TIMEOUT_MS, max_redirects=0)
         if not response.ok:

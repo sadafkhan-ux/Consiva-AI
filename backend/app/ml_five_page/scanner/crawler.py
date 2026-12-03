@@ -340,6 +340,57 @@ _SHADOW_DOM_TEXT_JS = """() => {
     return out.join(' ');
 }"""
 
+#: The reading of a privacy or cookie policy page: _SHADOW_DOM_TEXT_JS without sentences no visitor can see. Used for policy pages only: on other pages the same test
+#: would take out carousel slides and tabs not on screen at that moment, and a banner still fading in, which the consent detection reads (consiva.ai's home page lost
+#: 5,700 of 9,000 characters when it was tried on every page, 2 Dec 2026).
+_POLICY_TEXT_JS = """() => {
+    const SKIP = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE']);
+    function visibleText(root) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+            acceptNode: (n) => {
+                for (let p = n.parentNode; p && p !== root; p = p.parentNode) { if (p.nodeType === 1 && SKIP.has(p.tagName)) return NodeFilter.FILTER_REJECT; }
+                return NodeFilter.FILTER_ACCEPT;
+            },
+        });
+        const parts = [];
+        while (walker.nextNode()) parts.push(walker.currentNode.nodeValue);
+        return parts.join(' ');
+    }
+    function collect(root, depth, out) {
+        if (depth > 6) return;
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) {
+                out.push(visibleText(el.shadowRoot));
+                collect(el.shadowRoot, depth + 1, out);
+            }
+        }
+    }
+    // innerText already leaves out text hidden by display:none, visibility:hidden or the hidden attribute. Text drawn so that no visitor can see it (a zero font
+    // size, full transparency, a clip to nothing, or a place far off the page) is still in it, and is where words addressed to a model are put (audit, 2 Dec 2026).
+    // Such text is taken out once, and only when it is a sentence (40 characters or more): a short screen-reader label ("Opens in a new tab") is left alone, as
+    // the same words may also be shown.
+    function invisible(el) {
+        const cs = getComputedStyle(el);
+        if ((parseFloat(cs.fontSize) || 0) < 2 || parseFloat(cs.opacity) === 0) return true;
+        if (cs.clip === 'rect(0px, 0px, 0px, 0px)' || cs.clipPath === 'inset(50%)') return true;
+        const r = el.getBoundingClientRect();
+        return r.right < -200 || r.bottom < -window.scrollY - 1000 || r.left > document.documentElement.scrollWidth + 200;
+    }
+    let body = document.body.innerText || '';
+    let removed = 0;
+    for (const el of document.body.querySelectorAll('*')) {
+        if (removed >= 100) break;
+        if (SKIP.has(el.tagName) || !invisible(el)) continue;          // the cheap test first: innerText is read only for what is invisible
+        const t = (el.innerText || '').trim();
+        if (t.length < 40 || t.length > 5000) continue;
+        const at = body.indexOf(t);
+        if (at >= 0) { body = body.slice(0, at) + ' ' + body.slice(at + t.length); removed += 1; }
+    }
+    const out = [body];
+    collect(document, 0, out);
+    return out.join(' ');
+}"""
+
 
 async def _guard_navigation(route: Route) -> None:
     """SSRF defense-in-depth (docs: url_safety.py): re-validates every navigation,
@@ -823,13 +874,13 @@ _TEXT_STABLE_READS = 2
 
 async def _settled_text(page: Page, url: str) -> str:
     """The page's rendered text (_SHADOW_DOM_TEXT_JS). For a policy page, the longest of a few readings, taken until the length has not grown for two readings in a row (at most five rereads)."""
-    best = await page.evaluate(_SHADOW_DOM_TEXT_JS)
     if not is_policy_page(url):
-        return best
+        return await page.evaluate(_SHADOW_DOM_TEXT_JS)
+    best = await page.evaluate(_POLICY_TEXT_JS)
     stable = 0
     for _ in range(_TEXT_REREADS):
         await page.wait_for_timeout(_TEXT_REREAD_WAIT_MS)
-        again = await page.evaluate(_SHADOW_DOM_TEXT_JS)
+        again = await page.evaluate(_POLICY_TEXT_JS)
         stable = 0 if len(again) > len(best) * _TEXT_GROWTH else stable + 1
         best = again if len(again) > len(best) else best
         if stable >= _TEXT_STABLE_READS:
@@ -879,6 +930,10 @@ async def _settled_control_text(page: Page) -> str | None:
         if len(again or "") > len(best or ""):
             best = again
     return best
+
+
+#: What Playwright says when the page being read navigated away under it.
+_NAVIGATED_AWAY = re.compile(r"context was destroyed|because of a navigation|frame was detached", re.IGNORECASE)
 
 
 async def _fetch_one_page(context: BrowserContext, url: str, root_url: str, settings: Settings) -> dict:
@@ -946,30 +1001,49 @@ async def _fetch_one_page(context: BrowserContext, url: str, root_url: str, sett
             await _capture_homepage_screenshot(browser_page, http_status=response.status if response else None, final_url=final_url)
             if is_seed else None
         )
-        scroll_steps = await _progressive_scroll(browser_page, request_count=lambda: len(request_records))
-        http_status = response.status if response else None
-        html = await browser_page.content()
+        async def _read_loaded_page() -> tuple:
+            """Everything read from the loaded page. Called again when the page navigates away while it is being read."""
+            scroll_steps = await _progressive_scroll(browser_page, request_count=lambda: len(request_records))
+            http_status = response.status if response else None
+            html = await browser_page.content()
+            try:
+                checked_states = await browser_page.evaluate(_FORM_CHECKED_JS)
+            except PlaywrightError as exc:
+                logger.debug("Could not read which form controls start ticked on %s: %s", url, exc)
+                checked_states = None
+            try:
+                storage_keys = await browser_page.evaluate(_STORAGE_KEYS_JS)
+            except PlaywrightError:
+                storage_keys = None
+            global_vars_present = await browser_page.evaluate(
+                """(candidates) => candidates.filter(name => typeof window[name] !== 'undefined')""",
+                _CMP_GLOBAL_VAR_CANDIDATES,
+            )
+            iframe_scripts, iframe_text, iframe_control_text = await _collect_iframe_signal_evidence(browser_page)
+            try:
+                rendered_text = await _settled_text(browser_page, url)
+                rendered_control_text = await _settled_control_text(browser_page) if is_seed else await browser_page.evaluate(_SHADOW_DOM_CONTROL_TEXT_JS)
+            except PlaywrightError as exc:
+                logger.debug("Could not collect shadow-DOM text for %s: %s", url, exc)
+                rendered_text = ""
+                rendered_control_text = None        # not collected: the serialised HTML's controls are then the fallback (an EMPTY string means "no visible controls", and is kept)
+            return (scroll_steps, http_status, html, checked_states, storage_keys, global_vars_present, iframe_scripts, iframe_text, iframe_control_text,
+                    rendered_text, rendered_control_text)
+
         try:
-            checked_states = await browser_page.evaluate(_FORM_CHECKED_JS)
+            (scroll_steps, http_status, html, checked_states, storage_keys, global_vars_present, iframe_scripts, iframe_text, iframe_control_text,
+             rendered_text, rendered_control_text) = await _read_loaded_page()
         except PlaywrightError as exc:
-            logger.debug("Could not read which form controls start ticked on %s: %s", url, exc)
-            checked_states = None
-        try:
-            storage_keys = await browser_page.evaluate(_STORAGE_KEYS_JS)
-        except PlaywrightError:
-            storage_keys = None
-        global_vars_present = await browser_page.evaluate(
-            """(candidates) => candidates.filter(name => typeof window[name] !== 'undefined')""",
-            _CMP_GLOBAL_VAR_CANDIDATES,
-        )
-        iframe_scripts, iframe_text, iframe_control_text = await _collect_iframe_signal_evidence(browser_page)
-        try:
-            rendered_text = await _settled_text(browser_page, url)
-            rendered_control_text = await _settled_control_text(browser_page) if is_seed else await browser_page.evaluate(_SHADOW_DOM_CONTROL_TEXT_JS)
-        except PlaywrightError as exc:
-            logger.debug("Could not collect shadow-DOM text for %s: %s", url, exc)
-            rendered_text = ""
-            rendered_control_text = None        # not collected: the serialised HTML's controls are then the fallback (an EMPTY string means "no visible controls", and is kept)
+            # A page that sends itself elsewhere after loading (a language or region chooser setting location.href a moment later) destroys the page being read. That
+            # failed the whole scan as "unreachable" when it was the homepage (audit, 2 Dec 2026). The page it went to is waited for and read once instead.
+            if not _NAVIGATED_AWAY.search(str(exc)):
+                raise
+            logger.info("%s navigated away while it was being read (%s): reading the page it went to", url, first_line(exc))
+            await _wait_for_load_event(browser_page, url)
+            await browser_page.wait_for_timeout(_TRACKER_SETTLE_MS)
+            final_url = getattr(browser_page, "url", None) or final_url
+            (scroll_steps, http_status, html, checked_states, storage_keys, global_vars_present, iframe_scripts, iframe_text, iframe_control_text,
+             rendered_text, rendered_control_text) = await _read_loaded_page()
     except _SeedUnreachable:
         raise
     except Exception as exc:  # page loaded (or retries exhausted) but post-load processing failed
@@ -1180,10 +1254,17 @@ async def _crawl_full_site(
     consecutive_timeouts = 0
     seed_processed = False
 
-    def _record_result(url: str, via: str, result: dict) -> None:
-        nonlocal consecutive_timeouts, seed_processed
+    def _record_result(url: str, via: str, result: dict) -> bool:
+        """Records one page's outcome. True when the page was read as a page of this site; False when it failed, was a file, or redirected elsewhere."""
+        nonlocal consecutive_timeouts, seed_processed, main_host
         if via == "seed":
             seed_processed = True
+            final_seed = result.get("final_url") or url
+            if result["status"] == "success" and _host_key(final_seed) != main_host and _registered_domain(urlparse(final_seed).netloc) == _registered_domain(urlparse(url).netloc):
+                # The entered address redirects to another host of the same site (example.com to in.example.com). Its links point at that host, and with the entered
+                # host kept as "the site" every one of them was dropped, so the scan read one page (audit, 2 Dec 2026). The site is where the entered address lands.
+                logger.info("%s redirects to %s: scanning that host", url, final_seed)
+                main_host = _host_key(final_seed)
         page_local_id = f"page-{len(pages)}"
         if via != "seed":
             consecutive_timeouts = consecutive_timeouts + 1 if result["status"] == "timeout" else 0
@@ -1194,7 +1275,7 @@ async def _crawl_full_site(
             tracker.exclude(url, "document_download")
             _skip(url, "document_download")
             diagnostics["pages_attempted"] = max(0, diagnostics["pages_attempted"] - 1)      # a file is not a page that was attempted
-            return
+            return False
 
         if result["status"] != "success":
             # Never silently skip: a secondary page that failed after bounded
@@ -1208,7 +1289,7 @@ async def _crawl_full_site(
             diagnostics["pages_timeout" if result["status"] == "timeout" else "pages_failed"] += 1
             if via != "seed" and result["status"] == "failed" and result.get("http_status") in _DEAD_PAGE_STATUSES:
                 diagnostics["pages_dead"] = diagnostics.get("pages_dead", 0) + 1
-            return
+            return False
 
         if via != "seed":
             # Where the navigation actually ended. A redirect can land on a page that was already scanned (counted
@@ -1217,11 +1298,11 @@ async def _crawl_full_site(
             if _host_key(final_url) != main_host:
                 # Another website is not a page of this site and is never listed: only the reason is kept, not where it went.
                 tracker.exclude(url, "redirected_to_another_site")
-                return
+                return False
             if normalize_url(final_url) in scanned_keys:
                 tracker.exclude(url, "redirected_to_already_scanned_page", final_url=final_url, http_status=result.get("http_status"))
                 _skip(url, "redirected_to_already_scanned_page")
-                return
+                return False
         sig = result.get("page_signals") or {}
         merge_language(diagnostics.setdefault("language_signals", {}), indic=sig.get("indic") or {}, control_indic=sig.get("control_indic") or {},
                        html_lang=sig.get("html_lang"), hreflang=sig.get("hreflang") or [], is_seed=via == "seed")
@@ -1289,6 +1370,7 @@ async def _crawl_full_site(
         child_depth = (tracker.depth_of(url) or 0) + 1
         for link in parsed.links:
             _discover(link.href, "link", child_depth)
+        return True
 
     # Rolling pool, not fixed lockstep batches: a page is launched the instant a
     # slot frees up, rather than waiting for every other page in its cohort to
@@ -1413,9 +1495,10 @@ async def _crawl_full_site(
             ))
 
         for url, via, result in results:
-            _record_result(url, via, result)
-            if one_per_category and result["status"] != "success" and url in category_of_url:
-                # The page of this kind did not load: the kind is free again, and the next page of that kind (if one was waiting) may be read.
+            recorded = _record_result(url, via, result)
+            if one_per_category and not recorded and url in category_of_url:
+                # The page of this kind was not read: it did not load, or it redirected to another site or to a page already read (/privacy-policy to the home page).
+                # The kind is free again, and the next page of that kind (if one was waiting) may be read. Only a load failure freed it before (audit, 2 Dec 2026).
                 freed = category_of_url.pop(url)
                 covered_categories.discard(freed)
                 for entry in waiting.pop(freed, []):
@@ -1541,6 +1624,12 @@ async def _crawl_single_page_with_interaction(
     confirmed = False
     scroll_steps = 0
     gate: dict | None = None
+    # How many requests had been made when the click was dispatched. Requests before it belong to the page load, before any choice; counting them as "after Reject" reported a
+    # site whose analytics fired on load and stopped at Reject as still tracking after Reject. withdrawal.py and reject_and_compare.py already count only what follows the click.
+    click_mark: int | None = None
+    # The cookie jar as it stood when the click was dispatched: a cookie stored before the choice and left unchanged by it is evidence of the page load (check 3), not of
+    # the choice. Counting it under "after Reject" made check 4 depend on whether a tag happened to run before the click (consiva.ai: 7, 7 and 0 on three scans, 2 Dec 2026).
+    jar_at_click: dict[tuple, str] = {}
     try:
         _, nav_status, exc, attempts = await _navigate_with_retry(
             browser_page, root_url, settings.scanner_timeout_seconds * 1000
@@ -1559,13 +1648,27 @@ async def _crawl_single_page_with_interaction(
             await _wait_for_load_event(browser_page, root_url, _INTERACTION_LOAD_WAIT_MS)
             await browser_page.wait_for_timeout(_TRACKER_SETTLE_MS)  # see _TRACKER_SETTLE_MS docstring above
             gate = await pass_consent_gate(browser_page)
+            click_mark, jar_at_click = len(request_records), await _jar_snapshot(context)
             interaction_status = await click_fn(browser_page)
             if interaction_status == "not_found":
                 await browser_page.wait_for_timeout(_BANNER_RETRY_WAIT_MS)
                 gate = await pass_consent_gate(browser_page) or gate
+                click_mark, jar_at_click = len(request_records), await _jar_snapshot(context)
+                interaction_status = await click_fn(browser_page)
+            if interaction_status == "click_failed" or (interaction_status == "not_found" and await _consent_tool_on_page(browser_page, request_records)):
+                # Last try, on a fresh load of the page: a consent tool drawn late on a busy machine was missed by every look above (swaransoft.com, 2 Dec 2026:
+                # Reject found on two scans of three, and on the third check 2 reported "no reject control" and check 4 was not assessed). The visit is the same
+                # first-time visit: the browser context is new and nothing was chosen. Only paid when the control was not clicked.
+                await browser_page.reload(wait_until="domcontentloaded", timeout=settings.scanner_timeout_seconds * 1000)
+                await _wait_for_load_event(browser_page, root_url, _INTERACTION_LOAD_WAIT_MS)
+                await browser_page.wait_for_timeout(_TRACKER_SETTLE_MS + _BANNER_RETRY_WAIT_MS)
+                gate = await pass_consent_gate(browser_page) or gate
+                click_mark, jar_at_click = len(request_records), await _jar_snapshot(context)
                 interaction_status = await click_fn(browser_page)
             if interaction_status == "clicked":
-                await browser_page.wait_for_timeout(2000)  # let post-click network activity settle -- separate from
+                # Five seconds, as the withdrawal test watches: a tag that batches its hits may send one a few seconds after the click, and a two-second look saw it on
+                # some scans and not others (cookieyes.com: 0, 1 and 1 analytics requests after Reject on three scans, 2 Dec 2026).
+                await browser_page.wait_for_timeout(_AFTER_CLICK_WATCH_MS)  # let post-click network activity settle -- separate from
                 # _TRACKER_SETTLE_MS above: this one is conditional on an actual consent decision having just
                 # fired, giving *that* specific action's downstream tag-manager effects time to propagate
                 # "clicked" only means a click was dispatched without raising. Whether it
@@ -1584,6 +1687,9 @@ async def _crawl_single_page_with_interaction(
             await _close_quietly(browser_page, "a crawled page")
 
     raw_cookies = await context.cookies()
+    if interaction_status == "clicked" and click_mark is not None:
+        # Only the cookies the choice brought: set, or given a new value, after the click.
+        raw_cookies = [c for c in raw_cookies if jar_at_click.get((c.get("name"), c.get("domain"), c.get("path"))) != c.get("value")]
     cookies = detect_cookies(raw_cookies, site_domain)
     # A fresh context that loaded only the homepage, so every cookie here came from it.
     cookie_observations = attribute_new_cookies(
@@ -1591,15 +1697,42 @@ async def _crawl_single_page_with_interaction(
         observed_at=_now_iso(), consent_state=consent_state,
     )
     cookies = [c.model_copy(update={"observations": _observation_for(c, cookie_observations)}) for c in cookies]
+    # After a click, only what the page did from the click on is this consent state's activity: the requests made since the click, and no script tags (a tag in the page was
+    # loaded before the choice; if it acts after the choice, its requests are counted). When nothing was clicked the state is reported as untested and the pass is kept whole.
+    after_click = interaction_status == "clicked" and click_mark is not None
     trackers = detect_trackers(
         site_domain=site_domain,
-        scripts_by_page={"page-0": scripts},
-        network_requests_by_page={"page-0": request_records},
+        scripts_by_page={"page-0": [] if after_click else scripts},
+        network_requests_by_page={"page-0": request_records[click_mark:] if after_click else request_records},
     )
 
     cookies = [c.model_copy(update={"consent_states": [consent_state]}) for c in cookies]
     trackers = [t.model_copy(update={"consent_states": [consent_state]}) for t in trackers]
     return cookies, trackers, interaction_status, confirmed, scroll_steps, gate
+
+
+async def _consent_tool_on_page(page: Page, request_records: list[tuple[str, str]]) -> bool:
+    """Whether this page carries a consent tool: a catalogued consent platform's script was requested, or its controls speak of cookies or consent. A page with
+    neither has no banner to wait for, so it is not reloaded for one."""
+    if any(t == "script" and match_cmp(script_src=u) is not None for u, t in request_records):
+        return True
+    try:
+        text = (await page.evaluate(_SHADOW_DOM_CONTROL_TEXT_JS) or "").lower()
+    except PlaywrightError:
+        return False
+    return _any(text, _ACCEPT_HINTS + _REJECT_HINTS + _GRANULAR_HINTS) or "cookie" in text
+
+
+#: How long the page is watched after an Accept or Reject click before what it did is read.
+_AFTER_CLICK_WATCH_MS = 5000
+
+
+async def _jar_snapshot(context: BrowserContext) -> dict[tuple, str]:
+    """(name, domain, path) -> value of every cookie in the browser right now; empty when the jar cannot be read (then every cookie counts, as before)."""
+    try:
+        return {(c.get("name"), c.get("domain"), c.get("path")): c.get("value") for c in await context.cookies()}
+    except PlaywrightError:
+        return {}
 
 
 def _merge_cookie_pass(base: list[CookieRecord], new: list[CookieRecord]) -> list[CookieRecord]:

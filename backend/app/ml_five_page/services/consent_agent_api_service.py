@@ -427,7 +427,10 @@ async def get_result(db: AsyncSession, scan: ConsentScan) -> dict[str, Any]:
     if scan.started_at and scan.completed_at:
         duration_ms = int((scan.completed_at - scan.started_at).total_seconds() * 1000)
 
-    errors = [s.error for s in stages if s.error]
+    # The same wording get_status gives: a stage's own error is provider exception text, kept in the platform's stage record and never given to a caller (audit,
+    # 2 Dec 2026: /result returned it verbatim while /status hid it). Still a list of strings, one per failed stage.
+    recoverable = _api_status(scan, run, stages) == "completed"
+    errors = list(dict.fromkeys(_stage_failure_message(s.stage, recoverable=recoverable) for s in stages if s.error))
     if scan.error:
         errors.insert(0, scan.error)
 
@@ -524,12 +527,15 @@ async def list_scans(
     rows = []
     for scan in scans:
         run = await scan_repository.latest_agent_run(db, scan.id)
+        # A failed analysis still counts as completed when its rule-based findings were produced, which only the stages show. The list passed none, so the same scan
+        # read "failed" here and "completed" on its own status (audit, 2 Dec 2026). The stages are read only for such a run, so other rows cost nothing extra.
+        stages_for_status = await _stages(db, scan.id) if run is not None and run.status == "failed" and scan.status == "completed" else []
         rows.append({
             "scan_id": scan.id,
             "website_url": scan.url,
             # Derived the same way the status endpoint derives it, so a list row and a
             # detail view never disagree about whether a scan is done.
-            "status": _api_status(scan, run, []),
+            "status": _api_status(scan, run, stages_for_status),
             "findings_count": counts.get(scan.id, 0),
             "started_at": scan.started_at,
             "completed_at": scan.completed_at,

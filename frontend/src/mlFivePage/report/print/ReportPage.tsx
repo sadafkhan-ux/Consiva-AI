@@ -92,12 +92,15 @@ export function ReportPage({ scanId, print, variant, part }: { scanId: string; p
 
   const model = useMemo(() => (complete && settled ? reportModelFromState(state) : null), [complete, settled, state]);
 
+  // A report is never declared ready without its score. When the score could not be loaded in time, the page used to print anyway (an empty score ring and an empty checks
+  // table), and that copy was stored and served for every later download of the scan (audit, 2 Dec 2026). It now reports the failure instead, so nothing is stored.
+  const scoreMissing = complete && settled && !state.assessment;
   useEffect(() => {
-    if (!model) return;
+    if (!model || scoreMissing) return;
     window.__REPORT_META__ = reportHeaderMeta(model);
     document.title = `Privacy Readiness Report - ${window.__REPORT_META__.domain}`;
     window.__REPORT_READY__ = true;
-  }, [model]);
+  }, [model, scoreMissing]);
 
   const failure = !signedIn
     ? "Sign in to see this report."
@@ -105,7 +108,9 @@ export function ReportPage({ scanId, print, variant, part }: { scanId: string; p
       ? `This scan did not complete (${state.scan?.status ?? state.phase}), so it has no report.`
       : state.phase === "failed" && !state.scan
         ? state.error ?? "The scan could not be loaded."
-        : null;
+        : scoreMissing
+          ? "The score could not be loaded, so the report was not printed."
+          : null;
   useEffect(() => {
     if (failure) window.__REPORT_ERROR__ = failure;
   }, [failure]);

@@ -47,7 +47,9 @@ def untested_consent_states(meta: dict | None) -> list[str]:
     out = []
     if meta.get("accept_interaction") != "clicked":
         out.append("post_accept")
-    if meta.get("reject_interaction") != "clicked":
+    # Reject counts as tested only when the banner observably responded to the click (the rule consent_agent_api_service._consent_states_tested and rule R-003 use). A click the
+    # scan itself marked unconfirmed scored check 4 as if the refusal had been recorded. A scan stored before the confirmation was kept (no key) is read from the click alone.
+    if meta.get("reject_interaction") != "clicked" or meta.get("reject_click_confirmed") is False:
         out.append("post_reject")
     return out
 

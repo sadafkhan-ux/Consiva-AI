@@ -208,6 +208,7 @@ WITHDRAWAL_REASONS = {
     "accept_not_clicked": "Accept could not be clicked, so there was no choice to withdraw.",
     "no_reopen_control": "No option to reopen or manage the cookie choice was found, so withdrawal could not be tested.",
     "no_withdraw_control": "The reopened cookie dialog offered no control that withdraws consent (such as Reject all), so withdrawal could not be tested.",
+    "accept_not_confirmed": "Accept was clicked but the banner did not record the choice, so there was no choice to withdraw.",
     "error": "The withdrawal test could not be completed.",
 }
 _CONSENT_LIKE = re.compile(r"agree|consent|terms|privacy|policy|subscribe|newsletter|marketing|promotion|updates|offers|contact me|opt[-\s]?in|accept", re.IGNORECASE)
@@ -344,6 +345,10 @@ def assess_scanner(
             put(r, NOT_ASSESSABLE, INCONCLUSIVE, reason=why)
         else:
             fn()
+            # When the analysis model could not be reached, only the fixed-pattern search read the notice. What it did not find is not established, so it is not
+            # reported as "the notice does not state" (audit, 2 Dec 2026: a model timeout read as the site's failure). Marks are unchanged: neither earns any.
+            if out[r]["state"] == NOT_MET and ((a or {}).get("model") or {}).get("unavailable"):
+                put(r, NOT_ASSESSABLE, INCONCLUSIVE, reason="The notice was read, but the analysis model could not be reached in this scan and the fixed-pattern search did not find this, so it was not assessed.")
 
     def req(i: str) -> dict | None:
         return _find(a, i)
@@ -713,14 +718,26 @@ def assess_scanner(
                     ev_refs=[ref(f"Not secure: {(insecure_pages + insecure_src)[0]}", (insecure_pages or [home])[0])])
 
     # ── collection practice (Domain G) ────────────────────────────────────────────────────────────────────────────────────────────
-    personal = [f for f in forms if any(x.get("field_type") in ("email", "tel", "text", "password", "textarea") or re.search(r"name|mail|phone|mobile", x.get("name") or "", _F) for x in f.get("fields", []))]
+    # A search box is not a form that collects personal details. Its one text field ("s", "q", "search") made a site-wide header search fail check 10 on sites whose real
+    # forms were fine (audit, 2 Dec 2026). Any field that asks for a person (email, phone, name, password, message) still makes the form count.
+    def _search_like(x: dict) -> bool:
+        name = (x.get("name") or "").strip()
+        return bool(re.fullmatch(r"s|q|query|keywords?|term", name, _F) or re.search(r"(?<![a-z])search", f"{name} {x.get('label') or ''}", _F))
+
+    def _asks_for_a_person(x: dict) -> bool:
+        if x.get("field_type") in ("email", "tel", "password", "textarea") or re.search(r"name|mail|phone|mobile", x.get("name") or "", _F):
+            return True
+        return x.get("field_type") == "text" and not _search_like(x)
+
+    personal = [f for f in forms if any(_asks_for_a_person(x) for x in f.get("fields", []))]
 
     def submit_of(f: dict) -> str:
         """Where the form posts to: `submit_url` as the evidence API serves it ("action_url" on a raw scanner record)."""
         return f.get("submit_url") or f.get("action_url") or ""
 
     def has_control(f: dict) -> bool:
-        return any(x.get("field_type") in ("checkbox", "radio") for x in f.get("fields", []))
+        # A consent control is a box or option worded as consent, the same test G2 applies. Any checkbox or radio counted, so a "gender" option passed check 10 (audit, 2 Dec 2026).
+        return any(x.get("field_type") in ("checkbox", "radio") and _CONSENT_LIKE.search(f"{x.get('label') or ''} {x.get('name') or ''}") for x in f.get("fields", []))
 
     form_signals = (scan_signals or {}).get("form_signals")
     notice_by_form = {(x.get("page_url"), x.get("selector")): bool(x.get("notice_link")) for x in form_signals or []}

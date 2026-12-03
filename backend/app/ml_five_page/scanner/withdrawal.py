@@ -42,6 +42,9 @@ REOPEN_SELECTORS = (
 WITHDRAW_HINTS = (
     "withdraw consent", "withdraw", "revoke", "reject all", "decline all", "deny all", "reject non-essential", "reject optional", "necessary only", "only necessary", "essential only",
     "only essential", "turn off all", "opt out", "reject", "decline",
+    # A refusal worded as a narrow accept, and the plain refusals the click already knows (audit, 2 Dec 2026): a reopened dialog that offered only "Accept necessary"
+    # was reported as having no way to withdraw.
+    "accept necessary", "accept only necessary", "allow necessary", "necessary cookies only", "refuse all", "deny", "disagree",
 )
 _LOADER = re.compile(r"googletagmanager\.com/(gtm\.js|gtag/js)", re.IGNORECASE)
 _SETTLE_MS = 2500
@@ -55,6 +58,7 @@ REASONS = {
     "accept_not_clicked": "Accept could not be clicked, so there was no choice to withdraw.",
     "no_reopen_control": "No option to reopen or manage the cookie choice was found, so withdrawal could not be tested.",
     "no_withdraw_control": "The reopened cookie dialog offered no control that withdraws consent (such as Reject all), so withdrawal could not be tested.",
+    "accept_not_confirmed": "Accept was clicked but the banner did not record the choice, so there was no choice to withdraw.",
     "error": "The withdrawal test could not be completed.",
 }
 
@@ -191,7 +195,10 @@ async def run_withdrawal_test(context, root_url: str, further_urls: list[str], *
         if not clicked:
             return {**result, "reason": "accept_not_clicked"}
         await page.wait_for_timeout(2000)
-        await confirm_interaction_completed(page, accept=True)
+        # The test only means something once a choice was recorded. The confirmation was read and thrown away, so an Accept that pressed some other control went on to
+        # report withdrawal as honoured with nothing ever accepted (audit, 2 Dec 2026).
+        if not await confirm_interaction_completed(page, accept=True):
+            return {**result, "reason": "accept_not_confirmed"}
         result["accepted_non_essential"] = non_essential_requests(records, site)
 
         reopened = await _click_hint(page, REOPEN_HINTS, selectors=REOPEN_SELECTORS, stay_on_page=True)
@@ -214,6 +221,9 @@ async def run_withdrawal_test(context, root_url: str, further_urls: list[str], *
         # of six and fell outside a 2.5 s window in the sixth, which made one site score 91 or 97). A longer look removes that chance miss; it does not change what counts.
         await page.wait_for_timeout(settle_ms * 2)
         result["after_withdrawal"] = non_essential_requests(records[mark:], site)
+        # Not checked: whether the dialog closed after the withdraw click. A consent tool that keeps its preferences panel open after "withdraw consent" (the Consiva
+        # Consent SDK on consiva.ai and swaransoft.com) is a normal design, and reading it as "withdrawal not established" turned a measured result into "not assessed"
+        # (tried and withdrawn on 2 Dec 2026).
         result["tested"] = True
 
         for url in further_urls[:_FURTHER_PAGES]:

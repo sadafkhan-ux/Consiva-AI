@@ -200,10 +200,13 @@ TRACKER_CATALOG: tuple[VendorSignature, ...] = (
         domain_substrings=("youtube.com/embed", "ytimg.com"),
         cookie_names=("YSC", "VISITOR_INFO1_LIVE"),
     ),
+    # Cloudflare Web Analytics: the beacon (static.cloudflareinsights.com/beacon.min.js) measures visits, so it is analytics. It sat inside the functional Cloudflare entry below,
+    # so a site whose only pre-consent tracker was this beacon passed check 3 (audit, 2 Dec 2026). Listed first: the catalogue is matched in order.
+    VendorSignature(vendor="Cloudflare Web Analytics", default_category="analytics", domain_substrings=("cloudflareinsights.com",)),
     VendorSignature(
         vendor="Cloudflare",
         default_category="functional",
-        domain_substrings=("cloudflareinsights.com", "cloudflare.com"),
+        domain_substrings=("cloudflare.com",),
         cookie_name_prefixes=("__cf",),
         # Cloudflare's rate-limiting cookie has a single underscore, so the `__cf` prefix never reached it.
         cookie_names=("_cfuvid",),
@@ -247,6 +250,16 @@ TRACKER_CATALOG: tuple[VendorSignature, ...] = (
     VendorSignature(vendor="Xandr (Microsoft Advertising)", default_category="marketing", domain_substrings=("adnxs.com",)),
     VendorSignature(vendor="Teads", default_category="marketing", domain_substrings=("teads.tv",)),
     VendorSignature(vendor="Smart AdServer", default_category="marketing", domain_substrings=("smartadserver.com",)),
+    # Common analytics and advertising hosts that came back unclassified, so checks 3 and 4 (which count only analytics and marketing) could not see them (audit, 2 Dec 2026).
+    # Each is the vendor's own collection or tag host.
+    VendorSignature(vendor="Yandex Metrica", default_category="analytics", domain_substrings=("mc.yandex.ru", "mc.yandex.com")),
+    VendorSignature(vendor="X (Twitter) Ads", default_category="marketing", domain_substrings=("ads-twitter.com", "analytics.twitter.com")),
+    VendorSignature(vendor="CleverTap", default_category="analytics", domain_substrings=("wzrkt.com", "clevertap-prod.com")),
+    VendorSignature(vendor="Adobe Analytics", default_category="analytics", domain_substrings=("omtrdc.net", "2o7.net")),
+    VendorSignature(vendor="Quantcast Measure", default_category="marketing", domain_substrings=("quantserve.com", "quantcount.com")),
+    VendorSignature(vendor="Reddit Pixel", default_category="marketing", domain_substrings=("alb.reddit.com", "pixel-config.reddit.com", "redditstatic.com/ads")),
+    VendorSignature(vendor="WebEngage", default_category="analytics", domain_substrings=("webengage.com", "webengage.co")),
+    VendorSignature(vendor="MoEngage", default_category="analytics", domain_substrings=("moengage.com",)),
     VendorSignature(
         # Follows the YouTube Embed precedent above: an embedded third-party video
         # player, categorised functional for WHAT IT IS, leaving whether it is

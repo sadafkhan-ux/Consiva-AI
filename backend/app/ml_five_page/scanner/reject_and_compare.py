@@ -23,7 +23,10 @@ from app.ml_five_page.scanner.withdrawal import _watch, non_essential_requests
 logger = logging.getLogger(__name__)
 
 ACCEPT_WORDS = ("accept all", "allow all", "accept cookies", "i agree", "accept")
-REJECT_WORDS = ("reject all", "decline all", "deny all", "reject non-essential", "only necessary", "necessary only", "reject", "decline", "deny")
+REJECT_WORDS = ("reject all", "decline all", "deny all", "reject non-essential", "only necessary", "necessary only", "reject", "decline", "deny",
+                # A refusal worded as a narrow accept ("Accept Necessary Cookies", cowrks.com 2 Dec 2026), the same list consent_interactor clicks.
+                "accept necessary", "accept only necessary", "allow necessary", "allow only necessary", "necessary cookies only", "accept essential", "essential cookies only", "only essential",
+                "essential only", "refuse all", "disagree", "continue without accepting")
 #: Reject is less prominent when it is smaller than this share of Accept, its text is smaller than this share of Accept's, or it is a bare link beside a filled button.
 MIN_AREA_SHARE = 0.5
 MIN_FONT_SHARE = 0.8
@@ -39,8 +42,13 @@ _MEASURE_JS = """(words) => {
     const border = parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none';
     return { visible, text, tag: el.tagName, w: Math.round(r.width), h: Math.round(r.height), font: parseFloat(cs.fontSize) || 0, filled: !transparent, bordered: border, top: Math.round(r.top) };
   };
-  const find = (list) => { for (const w of list) { for (const el of els) { const i = info(el); if (i.visible && i.text && i.text.length < 60 && i.text.includes(w)) return i; } } return null; };
-  return { accept: find(accept), reject: find(reject) };
+  // Accept never takes a control that reads as a refusal ("Accept necessary cookies" contains "accept"), and Reject never takes the control already measured as Accept: one button measured
+  // twice compared equal to itself and passed the check.
+  const isRefusal = (t) => reject.some((w) => t.includes(w));
+  const find = (list, skip) => { for (const w of list) { for (const el of els) { if (skip(el)) continue; const i = info(el); if (i.visible && i.text && i.text.length < 60 && i.text.includes(w)) return { el, i }; } } return null; };
+  const a = find(accept, (el) => isRefusal(info(el).text));
+  const r = find(reject, (el) => a !== null && el === a.el);
+  return { accept: a && a.i, reject: r && r.i };
 }"""
 
 

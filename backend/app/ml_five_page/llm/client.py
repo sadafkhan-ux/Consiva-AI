@@ -750,15 +750,21 @@ class ClaudeLLMClient(BaseLLMClient):
             retry=retry_if_not_exception_type(_ANTHROPIC_NON_RETRYABLE_ERRORS),
             before_sleep=functools.partial(_record_chat_retry, self.provider, retry_meta),
         )
+        # A long prompt takes Claude longer to read: the policy analysis sends up to eight documents. A flat 60 s per call timed such a prompt out twice and used the
+        # whole budget, leaving nothing for the fallback (audit, 2 Dec 2026). Prompts over 40,000 characters get one more second per 2,000, up to 120 s; shorter
+        # prompts are unchanged. Each attempt is also held to the time the deadline still leaves, not to what it left before the first attempt.
+        size = len(system_content) + sum(len(str(m["content"])) for m in claude_messages)
+        sized_timeout = call_timeout if size <= 40_000 else max(call_timeout, min(120.0, self._call_timeout + (size - 40_000) / 2_000))
         async for attempt in retrying:
             with attempt:
+                attempt_timeout = sized_timeout if deadline_epoch is None else min(sized_timeout, max(1.0, deadline_epoch - time.time()))
                 response = await self._client.messages.create(
                     model=self.model_name,
                     max_tokens=self._max_output_tokens,
                     system=system_content,
                     messages=claude_messages,
                     output_config=output_config,
-                    timeout=call_timeout,
+                    timeout=attempt_timeout,
                 )
         usage = response.usage.model_dump() if response.usage else {}
         request_id = getattr(response, "_request_id", None) or getattr(response, "id", None)
