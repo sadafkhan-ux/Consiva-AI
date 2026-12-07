@@ -131,7 +131,7 @@ function Console() {
     { id: "consent", label: "Privacy Policy" },
     { id: "ropa", label: "ROPA" },
     { id: "dsr", label: "DSR" },
-    { id: "breach", label: "Breach" },
+    { id: "breach", label: "Data Breach" },
     { id: "regwatch", label: "Regulatory Watch" },
     // One Enterprise item (owner's decision, 20 Nov 2026): it opens the Enterprise DPDP agent (96 parameters, method 3). The whole-site 5-page screen is no longer
     // in the menu; the 5-page agent itself (Privacy Policy) is unchanged.
