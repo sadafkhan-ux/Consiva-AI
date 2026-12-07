@@ -36,9 +36,11 @@ UNKNOWN_WHOLE_TABLE_FACTOR = 2.0
 WHOLE_TABLE_FLAGS = ("export_command", "no_where", "paginated_full_read", "drop_table", "truncate")
 
 
-def is_whole_table(action: str, flags: dict | None) -> bool:
+def is_whole_table(action: str, flags: dict | None, *, on_pii: bool = True) -> bool:
+    """Only on a personal-data object: listing information_schema has no WHERE either,
+    but it is not a bulk read of anyone's data."""
     flags = flags or {}
-    return action == "export" or any(flags.get(f) for f in WHOLE_TABLE_FLAGS)
+    return on_pii and (action == "export" or any(flags.get(f) for f in WHOLE_TABLE_FLAGS))
 
 
 def signal_score(strength: float, sensitivity: float, people: int | None,

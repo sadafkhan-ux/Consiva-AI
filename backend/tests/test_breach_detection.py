@@ -207,6 +207,8 @@ def test_whole_table_export_without_row_count_is_not_medium():
     """A COPY of the Aadhaar table with no pg_stat_statements count used to score 25 (medium)."""
     assert scoring.is_whole_table("export", {}) and scoring.is_whole_table("read", {"no_where": True})
     assert not scoring.is_whole_table("read", {})
+    # listing information_schema (R04) has no WHERE but is not a personal-data table
+    assert not scoring.is_whole_table("read", {"no_where": True, "schema_enum": True}, on_pii=False)
     before = scoring.signal_score(scoring.STRENGTH["high"], 1.0, None)
     after = scoring.signal_score(scoring.STRENGTH["high"], 1.0, None, whole_table=True)
     assert scoring.band(before) == "medium" and scoring.band(after) == "high"

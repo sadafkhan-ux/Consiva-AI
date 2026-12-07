@@ -223,7 +223,7 @@ async def ingest(db: AsyncSession, org_id: uuid.UUID, src: BdSource, batch_id: s
         hits = rules_mod.evaluate(ev, ctx, disabled=disabled, overrides=overrides)
         suppressed = rules_mod.suppression_reason(ev, ctx, ctx_row.scheduled_jobs)
         people = scoring.estimate_people(ev.volume.rows, ev.volume.files)
-        whole_table = scoring.is_whole_table(ev.action, ev.flags)
+        whole_table = scoring.is_whole_table(ev.action, ev.flags, on_pii=bool(cats))
         volume_basis = "rows" if people else "unknown"
         if not people and whole_table:
             people = table_rows.get((ev.object.ref or "").lower())
