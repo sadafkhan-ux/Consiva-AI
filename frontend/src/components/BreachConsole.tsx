@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { BreachDetectionPanel } from "./BreachDetectionPanel";
 import {
   COMMUNICATION_AUDIENCES,
   EVIDENCE_KINDS,
@@ -274,12 +275,18 @@ export function BreachConsole() {
 
   return (
     <div className="dsr">
+      <BreachDetectionPanel
+        onIncidentOpened={(id) => {
+          void loadList();
+          void loadIncident(id);
+        }}
+      />
       <section className="section">
         <h2>Report an incident</h2>
         <p className="hint">
-          Consiva assesses what happened from the evidence you provide. It does not
-          monitor your systems for you, and it does not carry out containment — it
-          records what your team does.
+          Consiva assesses what happened from the evidence you provide. Breach
+          detection above watches connected sources; anything else you report here.
+          Consiva does not carry out containment — it records what your team does.
         </p>
         <form className="dsr-intake" onSubmit={report_incident}>
           <label>

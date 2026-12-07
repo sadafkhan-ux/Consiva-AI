@@ -49,3 +49,7 @@ api_router.include_router(enterprise_router)
 api_router.include_router(monitoring_router)
 # ML Five-Page Scan (app/ml_five_page): a separate copy of the 5-page agent for ML work, under its own paths. The original 5-page routes above are unchanged.
 api_router.include_router(ml_five_page_router)
+# Breach Detection agent (app/agents/breach/detection): activity events in, suspected-breach alerts out, person-confirmed hand-off to Agent 4. New paths under /api/v1/breach-detection only.
+from app.api.v1.routes import breach_detection  # noqa: E402
+
+api_router.include_router(breach_detection.router)
