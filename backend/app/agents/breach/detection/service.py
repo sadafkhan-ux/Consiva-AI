@@ -17,7 +17,7 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.breach.detection import inventory as inv_mod
@@ -181,6 +181,9 @@ async def ingest(db: AsyncSession, org_id: uuid.UUID, src: BdSource, batch_id: s
     canaries = (await db.execute(select(BdCanary).where(
         BdCanary.org_id == org_id, BdCanary.active.is_(True)))).scalars().all()
     canary_ids = frozenset(c.identifier.lower() for c in canaries)
+    table_rows = await _snapshot_row_counts(db, org_id, src)
+    repeats: dict[tuple, BdSignal] = {}
+    reopened: list[BdSignal] = []
 
     stored = 0
     signals: list[BdSignal] = []
@@ -220,23 +223,43 @@ async def ingest(db: AsyncSession, org_id: uuid.UUID, src: BdSource, batch_id: s
         hits = rules_mod.evaluate(ev, ctx, disabled=disabled, overrides=overrides)
         suppressed = rules_mod.suppression_reason(ev, ctx, ctx_row.scheduled_jobs)
         people = scoring.estimate_people(ev.volume.rows, ev.volume.files)
+        whole_table = scoring.is_whole_table(ev.action, ev.flags)
+        volume_basis = "rows" if people else "unknown"
+        if not people and whole_table:
+            people = table_rows.get((ev.object.ref or "").lower())
+            volume_basis = "snapshot_row_count" if people else "unknown_whole_table"
         sens = inv_mod.sensitivity(cats)
         for hit in hits:
             is_canary = hit.rule.rule_id == "R10"
             score = 100.0 if is_canary else scoring.signal_score(
-                scoring.STRENGTH[hit.severity], sens if cats else max(sens, 0.4), people)
-            signals.append(BdSignal(
+                scoring.STRENGTH[hit.severity], sens if cats else max(sens, 0.4), people,
+                whole_table=whole_table)
+            is_suppressed = bool(suppressed) and not is_canary
+            if not is_canary:
+                key = (hit.rule.rule_id, actor, ev.object.ref, is_suppressed)
+                prior = repeats.get(key) or await _recent_same_signal(db, org_id, key, ev.occurred_at)
+                if prior is not None:
+                    _merge_repeat(prior, score, people, ev.occurred_at)
+                    repeats[key] = prior
+                    if prior not in signals and prior not in reopened:
+                        reopened.append(prior)
+                    continue
+            sig = BdSignal(
                 org_id=org_id, detector="canary" if is_canary else "rule", rule_id=hit.rule.rule_id,
                 attack_technique=hit.rule.attack, severity=hit.severity, score=score,
                 stage=hit.rule.stage, title=hit.rule.title, reason=hit.reason, actor_id=actor,
                 object_ref=ev.object.ref, event_ref=ev.event_id,
                 inputs={"pii_categories": cats, "sensitivity": sens, "people_estimate": people,
+                        "volume_basis": volume_basis,
                         "source": src.name, "source_kind": ev.source_kind, "ip": ev.actor.ip,
                         "geo": ev.actor.geo},
-                suppressed=bool(suppressed) and not is_canary,
+                suppressed=is_suppressed,
                 suppressed_reason=None if is_canary else suppressed,
                 occurred_at=ev.occurred_at,
-            ))
+            )
+            signals.append(sig)
+            if not is_canary:
+                repeats[(hit.rule.rule_id, actor, ev.object.ref, is_suppressed)] = sig
             if is_canary:
                 for c in canaries:
                     if c.identifier.lower() in (actor, (ev.object.ref or "").lower()):
@@ -255,12 +278,68 @@ async def ingest(db: AsyncSession, org_id: uuid.UUID, src: BdSource, batch_id: s
         db.add(s)
     await db.flush()
     touched = await correlate(db, org_id, [s for s in signals if not s.suppressed], now=moment)
+    # A repeat folded into a signal from an earlier batch can raise its score: refresh
+    # that signal's alert too.
+    for prior in reopened:
+        if prior.incident_id is None or any(i.id == prior.incident_id for i in touched):
+            continue
+        inc = await db.get(BdIncident, prior.incident_id)
+        if inc is not None:
+            await _recompute(db, inc)
+            inc.updated_at = moment
+            touched.append(inc)
     await _touch_health(db, org_id, src, events, moment)
     return {
         "batch_id": batch_id, "duplicate": False, "accepted": len(events), "stored": stored,
         "signals": len(signals), "suppressed": sum(1 for s in signals if s.suppressed),
         "alerts": [{"id": str(i.id), "reference": i.reference, "severity": i.severity} for i in touched],
     }
+
+
+REPEAT_WINDOW = timedelta(minutes=vocab.CORRELATION_WINDOW_MINUTES)
+_ACTIVE = ("open", "acknowledged", "escalated")
+
+
+async def _snapshot_row_counts(db, org_id, src) -> dict[str, int]:
+    """Latest snapshot row count per table for this source: the upper bound used when a
+    whole-table action arrives without its own row count."""
+    key = f"*snapshot*:{src.id}"
+    row = await db.get(BdBaseline, (org_id, key, key))
+    tables = ((row.features or {}).get("tables") or {}) if row else {}
+    return {t.lower(): int(v["row_count"]) for t, v in tables.items()
+            if isinstance(v, dict) and v.get("row_count")}
+
+
+async def _recent_same_signal(db, org_id, key, at: datetime) -> BdSignal | None:
+    """The same rule, user and object within the last 60 minutes, still on an alert
+    nobody has decided on yet. A repeat after a decision starts a fresh signal."""
+    rule_id, actor, obj, is_suppressed = key
+    return (await db.execute(
+        select(BdSignal).outerjoin(BdIncident, BdIncident.id == BdSignal.incident_id).where(
+            BdSignal.org_id == org_id, BdSignal.rule_id == rule_id, BdSignal.actor_id == actor,
+            BdSignal.object_ref.is_(None) if obj is None else BdSignal.object_ref == obj,
+            BdSignal.suppressed.is_(is_suppressed), BdSignal.detector == "rule",
+            BdSignal.occurred_at >= at - REPEAT_WINDOW, BdSignal.occurred_at <= at,
+            or_(BdSignal.incident_id.is_(None), BdIncident.status.in_(_ACTIVE)),
+        ).order_by(BdSignal.occurred_at.desc()).limit(1))).scalar_one_or_none()
+
+
+def _merge_repeat(sig: BdSignal, score: float, people: int | None, at: datetime) -> None:
+    """Fold a repeat of the same finding into one signal: count it, keep the highest
+    score and people estimate, and remember when it was last seen."""
+    inp = dict(sig.inputs or {})
+    count = int(inp.get("repeat_count") or 1) + 1
+    base = inp.get("base_reason") or sig.reason
+    inp.update(repeat_count=count, base_reason=base)
+    last = inp.get("last_seen_at")
+    if not last or datetime.fromisoformat(last) < at:
+        inp["last_seen_at"] = at.isoformat()
+    if people and people > int(inp.get("people_estimate") or 0):
+        inp["people_estimate"] = people
+    sig.inputs = inp
+    sig.reason = f"{base} (seen {count} times)"
+    if score > (sig.score or 0):
+        sig.score = score
 
 
 async def _store_event(db, org_id, src, ev: NormalisedEvent, cats) -> int:
@@ -415,20 +494,30 @@ async def _recompute(db: AsyncSession, inc: BdIncident) -> None:
     inc.pii_categories = sorted(cats)
     inc.estimated_people = people or None
     inc.first_event_at = min(s.occurred_at for s in sigs)
-    inc.last_event_at = max(s.occurred_at for s in sigs)
+    inc.last_event_at = max(_last_seen(s) for s in sigs)
     top = max(sigs, key=lambda s: s.score)
     inc.title = ("Suspected breach: canary touched" if has_canary
-                 else f"Suspected: {top.title.lower()}")[:300]
-    inc.summary = summarise(inc, sigs)
+                 else f"Suspected: {scoring.alert_title(top.title)}")[:300]
+    ctx = await get_context(db, inc.org_id)
+    inc.summary = summarise(inc, sigs, utc_offset_minutes=int(
+        (ctx.business_hours or {}).get("utc_offset_minutes", 330)))
     inc.summary_method = "template"     # new signals: any earlier AI wording is out of date
 
 
-def summarise(inc: BdIncident, sigs: list[BdSignal]) -> str:
+def _last_seen(s: BdSignal) -> datetime:
+    last = (s.inputs or {}).get("last_seen_at")
+    return max(s.occurred_at, datetime.fromisoformat(last)) if last else s.occurred_at
+
+
+def summarise(inc: BdIncident, sigs: list[BdSignal], *, utc_offset_minutes: int = 0) -> str:
     """Deterministic summary. Always says SUSPECTED: an alert is not a confirmed breach,
-    and wording it as one could start a legal clock on a false positive."""
+    and wording it as one could start a legal clock on a false positive. Times are in
+    the client's local time from the context form (default UTC), labelled."""
+    shift = timedelta(minutes=utc_offset_minutes)
+    tz = scoring.tz_label(utc_offset_minutes)
     lines = [
         f"SUSPECTED personal-data incident involving {inc.actor_id or 'an unknown actor'} "
-        f"between {inc.first_event_at:%Y-%m-%d %H:%M} and {inc.last_event_at:%H:%M} UTC.",
+        f"between {inc.first_event_at + shift:%Y-%m-%d %H:%M} and {inc.last_event_at + shift:%H:%M} {tz}.",
         f"Severity {inc.severity} (score {inc.score:.0f}/100) from {len(sigs)} signal(s)"
         + (f" across stages {', '.join(inc.stages)}." if inc.stages else "."),
     ]
@@ -438,7 +527,7 @@ def summarise(inc: BdIncident, sigs: list[BdSignal]) -> str:
         lines.append(f"Up to {inc.estimated_people:,} people could be affected (upper bound from row counts).")
     lines.append("What was seen:")
     for s in sigs[:12]:
-        lines.append(f"- {s.occurred_at:%H:%M} [{s.rule_id or s.detector}] {s.reason}")
+        lines.append(f"- {s.occurred_at + shift:%H:%M} [{s.rule_id or s.detector}] {s.reason}")
     if len(sigs) > 12:
         lines.append(f"- ... and {len(sigs) - 12} more")
     lines.append("Nothing has been confirmed. A person must review this before an incident is opened.")

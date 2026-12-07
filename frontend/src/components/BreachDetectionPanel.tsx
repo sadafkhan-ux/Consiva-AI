@@ -26,7 +26,9 @@ const SEV_COLOR: Record<string, string> = {
 };
 
 function when(v: string | null | undefined) {
-  return v ? new Date(v).toLocaleString() : "—";
+  // Labelled with the zone (e.g. GMT+5:30) so it reads the same as the alert summary,
+  // which is written in the client's local time from the context form.
+  return v ? new Date(v).toLocaleString(undefined, { timeZoneName: "short" }) : "—";
 }
 
 function Sev({ s }: { s: string }) {

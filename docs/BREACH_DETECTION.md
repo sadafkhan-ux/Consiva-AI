@@ -41,8 +41,13 @@ Changes to existing files:
    - Monitoring gap (H01): a source silent for 60 minutes or more.
    - Auditing switched from on to off.
 7. **Score.** Score = strength × sensitivity × volume, on a 0–100 scale. Government ID, financial, health and credential data score 1.0; contact data scores 0.4.
+   - When a whole-table action (export, read with no WHERE, paginated full read, DROP/TRUNCATE) arrives without a row count, the table's latest snapshot row count is used as the upper bound.
+   - If there is no snapshot either, the action is scored as if about 1,000 people were involved, but no number of people is shown. An Aadhaar-table export is therefore never "medium" just because pg_stat_statements is off.
+   - `inputs.volume_basis` records which basis was used: `rows`, `snapshot_row_count`, `unknown_whole_table` or `unknown`.
 8. **Suppress.** Approved service accounts, scheduled jobs and maintenance windows from the context form are recorded but do not alert. Canaries are never suppressed.
-9. **Correlate.** Signals for one user within 60 minutes form one alert. Each extra kill-chain stage adds 25% to the score. The summary always says SUSPECTED.
+9. **Correlate.** Signals for one user within 60 minutes form one alert. Each extra kill-chain stage adds 25% to the score.
+   - The same rule on the same user and object within 60 minutes is folded into one signal ("seen N times"), keeping the highest score and people estimate. A repeat that comes after a person has decided on the alert starts a new signal.
+   - The summary always says SUSPECTED. Its times are in the client's local time from the context form (`business_hours.utc_offset_minutes`, default IST) and are labelled with the zone. The screen labels its times with the browser's zone.
 10. **Notify and escalate.** A notification row is created for each escalation-chain contact, with an acknowledgement deadline per severity (critical 15 min, high 60, medium 240, low 1440). Every collector heartbeat runs the gap check, escalation and evidence-request expiry, so no scheduler change was needed. `POST /sources/health-check` runs the same sweep by hand.
 11. **Evidence pull** (`POST /alerts/{id}/evidence-requests`). A person asks for the raw log lines of this alert's user, object and window (at most 24 hours). The collector answers on its next heartbeat. Lines are redacted for secrets on arrival.
 12. **Open incident** (`POST /alerts/{id}/open-incident`, done by a person). This creates the Breach Response incident through its own `create_incident` with:

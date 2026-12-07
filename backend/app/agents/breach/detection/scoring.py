@@ -28,9 +28,43 @@ def estimate_people(rows: int | None, files: int | None) -> int | None:
     return None
 
 
-def signal_score(strength: float, sensitivity: float, people: int | None) -> float:
-    raw = max(0.0, min(1.0, strength)) * max(0.0, min(1.0, sensitivity)) * volume_factor(people)
+# A whole-table action (export, read with no WHERE, paginated full read, DROP/TRUNCATE)
+# whose row count is unknown is scored as if about 1,000 people were involved, so an
+# Aadhaar-table export is not "medium" just because pg_stat_statements is off. The
+# assumed number is never shown as a people count.
+UNKNOWN_WHOLE_TABLE_FACTOR = 2.0
+WHOLE_TABLE_FLAGS = ("export_command", "no_where", "paginated_full_read", "drop_table", "truncate")
+
+
+def is_whole_table(action: str, flags: dict | None) -> bool:
+    flags = flags or {}
+    return action == "export" or any(flags.get(f) for f in WHOLE_TABLE_FLAGS)
+
+
+def signal_score(strength: float, sensitivity: float, people: int | None,
+                 *, whole_table: bool = False) -> float:
+    factor = volume_factor(people) if people else (UNKNOWN_WHOLE_TABLE_FACTOR if whole_table else 1.0)
+    raw = max(0.0, min(1.0, strength)) * max(0.0, min(1.0, sensitivity)) * factor
     return round(min(100.0, raw / 3.0 * 100.0), 1)
+
+
+def alert_title(rule_title: str) -> str:
+    """'Bulk read of a PII table' -> 'bulk read of a PII table': lower only the first
+    letter, and only when the first word is not an acronym, so PII, DROP and SQL stay."""
+    first = rule_title.split(" ", 1)[0]
+    if not rule_title or (len(first) > 1 and first.isupper()):
+        return rule_title
+    return rule_title[0].lower() + rule_title[1:]
+
+
+def tz_label(offset_minutes: int) -> str:
+    if offset_minutes == 0:
+        return "UTC"
+    if offset_minutes == 330:
+        return "IST"
+    sign = "+" if offset_minutes > 0 else "-"
+    h, m = divmod(abs(offset_minutes), 60)
+    return f"UTC{sign}{h:02d}:{m:02d}"
 
 
 def band(score: float) -> str:

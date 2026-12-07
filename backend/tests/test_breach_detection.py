@@ -201,6 +201,48 @@ def test_summary_always_says_suspected():
     assert text.startswith("SUSPECTED") and "Nothing has been confirmed" in text
 
 
+# ── Fixes from the live test of 7 Dec 2026 ───────────────────────────────────────
+
+def test_whole_table_export_without_row_count_is_not_medium():
+    """A COPY of the Aadhaar table with no pg_stat_statements count used to score 25 (medium)."""
+    assert scoring.is_whole_table("export", {}) and scoring.is_whole_table("read", {"no_where": True})
+    assert not scoring.is_whole_table("read", {})
+    before = scoring.signal_score(scoring.STRENGTH["high"], 1.0, None)
+    after = scoring.signal_score(scoring.STRENGTH["high"], 1.0, None, whole_table=True)
+    assert scoring.band(before) == "medium" and scoring.band(after) == "high"
+    # a known row count still decides when there is one
+    assert scoring.signal_score(scoring.STRENGTH["high"], 1.0, 1, whole_table=True) == before
+
+
+def test_alert_title_keeps_acronyms():
+    assert scoring.alert_title("Bulk read of a PII table by a person") == "bulk read of a PII table by a person"
+    assert scoring.alert_title("SELECT with no WHERE on a PII table") == "SELECT with no WHERE on a PII table"
+    assert scoring.alert_title("DROP or TRUNCATE on a PII table").startswith("DROP")
+
+
+def test_summary_uses_client_local_time_with_label():
+    from app.agents.breach.detection.models import BdIncident, BdSignal
+    from app.agents.breach.detection.service import summarise
+    inc = BdIncident(actor_id="rahul", severity="high", score=60.0, stages=[], pii_categories=[],
+                     first_event_at=T0, last_event_at=T0 + timedelta(minutes=5))
+    sig = BdSignal(rule_id="R11", detector="rule", reason="x", occurred_at=T0)
+    text = summarise(inc, [sig], utc_offset_minutes=330)     # T0 = 17:03 UTC = 22:33 IST
+    assert "22:33 and 22:38 IST" in text and "- 22:33 [R11]" in text
+    assert scoring.tz_label(0) == "UTC" and scoring.tz_label(-300) == "UTC-05:00"
+
+
+def test_repeats_fold_into_one_signal():
+    from app.agents.breach.detection.models import BdSignal
+    from app.agents.breach.detection.service import _last_seen, _merge_repeat
+    sig = BdSignal(rule_id="R02", detector="rule", reason="no WHERE on public.kyc", score=33.0,
+                   occurred_at=T0, inputs={"people_estimate": None})
+    _merge_repeat(sig, 30.0, None, T0 + timedelta(minutes=1))
+    _merge_repeat(sig, 50.0, 20_000, T0 + timedelta(minutes=3))
+    assert sig.reason == "no WHERE on public.kyc (seen 3 times)"
+    assert sig.score == 50.0 and sig.inputs["people_estimate"] == 20_000
+    assert _last_seen(sig) == T0 + timedelta(minutes=3)
+
+
 # ── R12-R20, snapshot monitor, business hours, readiness ─────────────────────────
 
 def test_twenty_rules_each_with_attack_id():
