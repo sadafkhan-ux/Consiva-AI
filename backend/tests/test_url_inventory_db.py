@@ -136,6 +136,26 @@ async def test_a_scan_with_no_inventory_returns_zero_counts_and_no_rows(seeded):
     assert got["summary"]["total"] == 0 and got["rows"] == [] and got["total"] == 0
 
 
+@pytest.mark.parametrize("repo", ["app.db.repositories.scan_repository", "app.ml_five_page.db.repositories.scan_repository"])
+async def test_saving_a_scan_again_replaces_the_earlier_attempt_instead_of_adding_a_copy(seeded, repo):
+    """A scan job retried after its crawl was saved saves again. That used to append a second copy of every evidence row and fail on the URL inventory's
+    and the preview's unique constraints ("duplicate key ... scan_url_inventory_unique"); seen on 26 live scans, each held 6 copies."""
+    import importlib
+    from app.scanner.schemas import ScreenshotRecord
+    db, _org, scan_id = seeded
+    retry = _result(RECORDS[:4])                                   # the retry's crawl found fewer URLs: what is stored must be the retry's, not a merge
+    retry.screenshot = ScreenshotRecord(status="failed", reason="test", page_url="https://example.test/")
+    save = importlib.import_module(repo).save_scan_result
+    for _ in range(2):
+        await save(db, scan_id=scan_id, scan_result=retry, classification=RulesClassification(cookies=[], trackers=[], third_party_services=[]))
+        await db.flush()
+    count = lambda table: db.scalar(text(f"SELECT count(*) FROM {table} WHERE scan_id = :s"), {"s": scan_id})   # noqa: E731
+    assert await count("scan_url_inventory") == 4
+    assert await count("website_pages") == 1 and await count("consent_signals") == 1 and await count("scan_screenshots") == 1
+    linked = await db.scalar(text("SELECT count(*) FROM scan_url_inventory i JOIN website_pages p ON p.id = i.website_page_id WHERE i.scan_id = :s"), {"s": scan_id})
+    assert linked == 1                                             # the inventory points at the page row that now exists, not a deleted one
+
+
 # ── constraints ──────────────────────────────────────────────────────────────────────────────────────
 
 async def test_the_same_url_cannot_be_recorded_twice_for_one_scan(seeded):

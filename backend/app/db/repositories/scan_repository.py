@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -151,6 +151,25 @@ def _parse_expiry(expiry_iso: str | None) -> datetime | None:
     return datetime.fromisoformat(expiry_iso) if expiry_iso else None
 
 
+# Children before the rows they reference: cookies -> trackers, consent_forms and trackers -> website_pages (scan_url_inventory's page link is SET NULL,
+# but it goes first anyway so nothing is updated only to be deleted).
+_EVIDENCE_TABLES_IN_DELETE_ORDER = (
+    Cookie, ConsentForm, ScanUrlInventory, ScanScreenshot, Tracker, WebsitePage, ThirdPartyService, Policy, ConsentSignal,
+)
+
+
+async def _clear_previous_attempt(db: AsyncSession, scan_id: uuid.UUID) -> None:
+    """Removes the evidence an earlier attempt of THIS scan stored, so a save replaces it instead of adding a second copy.
+
+    A scan job that fails after its crawl was saved (the analysis step raising, for one) is retried by the queue up to JOB_MAX_ATTEMPTS times, and each
+    retry crawls again and saves again. Nothing here was keyed against that, so every attempt appended a full copy: on 12 Dec 2026, 26 scans held 6
+    copies of every page, tracker, cookie, form, policy and consent signal, and the homepage preview and URL inventory -- the two tables WITH a unique
+    constraint -- failed on every attempt after the first with "duplicate key ... scan_url_inventory_unique". It runs in the caller's transaction, so
+    if the new save fails the rollback brings the earlier evidence back rather than leaving the scan with none."""
+    for model in _EVIDENCE_TABLES_IN_DELETE_ORDER:
+        await db.execute(delete(model).where(model.scan_id == scan_id))
+
+
 async def save_scan_result(
     db: AsyncSession, *, scan_id: uuid.UUID, scan_result: ScanResult, classification: RulesClassification
 ) -> dict[str, int]:
@@ -173,6 +192,8 @@ async def save_scan_result(
     gap for good rather than hoping insert order cooperates. Still a large win over
     the original one-flush-per-row version: 25 pages + 67 trackers was 92 round trips
     before, 2 now."""
+    await _clear_previous_attempt(db, scan_id)
+
     page_id_by_local: dict[str, uuid.UUID] = {}
     tracker_id_by_local: dict[str, uuid.UUID] = {}
 
