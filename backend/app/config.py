@@ -103,7 +103,6 @@ class Settings(BaseSettings):
     # accepting existing Supabase tokens (see core/security.py's dual mode), and
     # can be deleted outright once every user has a local account.
     supabase_url: str | None = None
-    supabase_service_role_key: str | None = None
     supabase_jwt_secret: str | None = None
 
     # Connections THIS process may hold. Kept small on purpose: Supabase's session-mode
