@@ -10,7 +10,7 @@ Owner's rule: when every row earns its full marks the score is 100. A scan of a 
 |---|---|
 | `backend/app/scoring/scorecard.py` | `_result`: the hold of a score of 100 at 99 is removed; `SCORECARD_VERSION` 3.5.0 to 3.6.0; the module note is updated |
 
-Not changed: the formula (marks earned out of 100, round half up), rows not assessed or not applicable earn nothing (so 100 needs all twelve rows in full; one mark short is 99), the bands, the low-confidence band rule, coverage reporting, the report layout, the older parameter engine (`domain_score.py`, only used if `SCORING_ENGINE` is switched) and the Enterprise engine. Recorded in `docs/GR24_SIGNOFF_PACK.md` as change 9.
+Not changed: the formula (marks earned out of 100, round half up), rows not assessed or not applicable earn nothing (so 100 needs all twelve rows in full; one mark short is 99), the bands, the low-confidence band rule, coverage reporting, the report layout, the older parameter engine (`domain_score.py`, only used if `SCORING_ENGINE` is switched) and the Enterprise engine. Recorded in `docs/audit/GR24_SIGNOFF_PACK.md` as change 9.
 Tests: `tests/test_scorecard.py` (100 in every mode and confidence when every row is full; one mark short stays 99).
 
 ## 18 Nov 2026 (seventh change): TLS 1.2 earns the full marks on P12 (owner's decision, 2026-11-18; scorecard 3.5.0)
@@ -21,7 +21,7 @@ Owner's rule: any site on TLS 1.2 or higher passes the TLS check with all 4 mark
 |---|---|
 | `backend/app/scoring/scorecard.py` | P12: TLS 1.2 is `PASS` (was `PARTIAL`), evidence "TLS 1.2 detected."; the sub-row "TLS 1.3 is offered" is removed so a passed row never shows an unmet part; `SCORECARD_VERSION` 3.4.0 to 3.5.0 |
 
-Not changed: TLS 1.3 (still full), TLS 1.1 and below (still zero), http (still zero, blocked by P11), "not assessed" when the version cannot be read, P11, the other ten rows, the total of 100 marks, the report layout. A site on TLS 1.2 gains 2 marks. Recorded in `docs/GR24_SIGNOFF_PACK.md` as change 8 (awaiting named legal sign-off) and in `docs/SCORECARD.md`.
+Not changed: TLS 1.3 (still full), TLS 1.1 and below (still zero), http (still zero, blocked by P11), "not assessed" when the version cannot be read, P11, the other ten rows, the total of 100 marks, the report layout. A site on TLS 1.2 gains 2 marks. Recorded in `docs/audit/GR24_SIGNOFF_PACK.md` as change 8 (awaiting named legal sign-off) and in `docs/SCORECARD.md`.
 Tests: `tests/test_scorecard_tls.py` (TLS 1.2 passes with 4 marks, 1.1 and 1.0 fail, no P12 finding and the same score as TLS 1.3).
 
 ## 18 Nov 2026 (sixth change): a banner with Accept and Manage preferences but no Reject yet is waited on for the Reject (owner-approved 2026-11-18)

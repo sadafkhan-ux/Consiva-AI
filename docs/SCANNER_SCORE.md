@@ -4,7 +4,7 @@ Code: `backend/app/scoring/domain_score.py` (`assess_scanner`). Tests: `backend/
 
 **Status (5 Nov 2026): wired in, unit-tested, not yet verified on live scans.** `GET /api/v1/consent/scans/{id}/assessment` (same path, same response model) now serves this engine. The dashboard,
 the web report and every PDF read that one response. Backend suites and the frontend suite (53 files) pass; a docker rebuild and a check against stored real scans are still to do. Plan and gaps:
-`docs/SCANNER_FUNCTIONAL_SCOPE_GAP_ANALYSIS.md`.
+`docs/audit/SCANNER_FUNCTIONAL_SCOPE_GAP_ANALYSIS.md`.
 
 ## How it is served, and rollback
 - Same response fields as before (`checks`, `counts`, `score`, `score_text`, `total_text`, `summary`, `recommendations`, `pages`, `limitations`), now filled from the parameters, plus `engine` and `scanner` (the whole result: band, ceiling, coverage, evidence confidence, parameters, findings, removed, what a Quick Scan cannot reach). `methodology_version` is `scanner-2.1.4`.
