@@ -17,7 +17,7 @@
   "backend/app/rag/ingest.py": "1b7d829ab71f6ce7cb6780ecb935f9b79b6e9561ded73a0e8a7257bbfb774a7f",
   "backend/app/rag/loaders/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "backend/app/rag/loaders/pdf_loader.py": "20fd2ffa632bb77f5102819c58bee302f73c1491274098a5f3dbcc60bf1baf67",
-  "backend/app/rag/retriever.py": "2575a210f481584d0ee62bb65ad23076da3bf17239c961c6a092d68ed1fb483f",
+  "backend/app/rag/retriever.py": "7398a649238f2a31a3e6b9a7231f9a1d466b4e1870fc0742853fa9d2fdbe325b",
   "backend/app/rag/text_quality.py": "37bbd77b0768c71eb7d181606a026c09e7ea7042ead76e584833d726d91462c1",
   "backend/app/rag/topic_embeddings.py": "d049b62dfbbd86ec8d3188c54db90ccc3572b5278db34555f617f1d0eb62dfbd",
   "backend/app/rules/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
