@@ -1887,6 +1887,35 @@ def _final_interaction_status(raw_status: str, mechanism_type: str) -> str:
     return "cmp_not_found" if mechanism_type == "none" else "cmp_not_automatable"
 
 
+#: Outcomes of an interaction pass that one more try, alone, can turn into a click.
+_LONE_MISS = ("not_found", "click_failed")
+
+
+async def _retry_lone_miss(browser, root_url: str, settings: Settings, disallowed_prefixes: RobotsRules | set[str], accept_result: tuple, reject_result: tuple) -> tuple[tuple, tuple]:
+    """One more try, alone, for the pass that found no control (or could not click it) while the other pass clicked on the same banner.
+
+    The other pass's click proves the banner was there and could be automated, so the miss came from timing: wework.co.in (3 Dec 2026) had Accept "not found"
+    on two scans run while the machine was near 97% CPU printing reports, and found on every later scan; its withdrawal test clicked Accept on the same scans.
+    The try runs after the crawl, with nothing else of this scan running beside it. Its result is kept only when it clicked; otherwise the first result stands,
+    so a banner that really has no Accept (or no Reject) is reported exactly as before. A site with no banner, or where both passes missed, is not retried."""
+    accept_status, reject_status = accept_result[2], reject_result[2]
+    if accept_status in _LONE_MISS and reject_status == "clicked":
+        state, click_fn, first = "post_accept", click_accept, accept_result
+    elif reject_status in _LONE_MISS and accept_status == "clicked":
+        state, click_fn, first = "post_reject", click_reject, reject_result
+    else:
+        return accept_result, reject_result
+    try:
+        second = await _run_interaction_pass(browser, root_url, settings, disallowed_prefixes, state, click_fn)
+    except Exception as exc:  # noqa: BLE001 -- a failed second try must never fail the scan; the first result stands
+        logger.warning("Second %s pass of %s failed: %s", state, root_url, exc)
+        return accept_result, reject_result
+    logger.info("Second %s pass of %s (first: %s): %s", state, root_url, first[2], second[2])
+    if second[2] != "clicked":
+        return accept_result, reject_result
+    return (second, reject_result) if state == "post_accept" else (accept_result, second)
+
+
 #: Longest an interaction pass waits for the page's load event before looking for the banner.
 _INTERACTION_LOAD_WAIT_MS = 15_000
 
@@ -2209,11 +2238,13 @@ async def run_scan(
             homepage_screenshot = pre_consent_diagnostics.pop("homepage_screenshot", None)
             url_inventory = pre_consent_diagnostics.pop("url_inventory_records", [])
 
-            (
-                (accept_cookies, accept_trackers, accept_status, accept_confirmed, accept_scroll_steps, accept_gate),
-                (reject_cookies, reject_trackers, reject_status, reject_confirmed, reject_scroll_steps, reject_gate),
-            ) = await (passes_task if passes_task is not None else consent_passes())
+            accept_result, reject_result = await (passes_task if passes_task is not None else consent_passes())
             mark("wait for the Accept and Reject passes")
+            # A pass that missed while the other one clicked on the same banner gets one more try, alone (see _retry_lone_miss).
+            accept_result, reject_result = await _retry_lone_miss(browser, root_url, settings, disallowed_prefixes, accept_result, reject_result)
+            mark("second try of a missed Accept or Reject")
+            accept_cookies, accept_trackers, accept_status, accept_confirmed, accept_scroll_steps, accept_gate = accept_result
+            reject_cookies, reject_trackers, reject_status, reject_confirmed, reject_scroll_steps, reject_gate = reject_result
             # After everything else has finished, so the re-check really is one page view with nothing else running.
             recheck = await _recheck_pre_consent(browser, pages, cookies, trackers, root_url, settings, disallowed_prefixes)
             mark("pre-consent re-check")

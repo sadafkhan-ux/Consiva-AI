@@ -278,7 +278,8 @@ Vectors from different models must never be mixed. The query cache is keyed by m
 
 ## 12. Open items
 
-- **Not merged into `main`.** `main` has its own, separate fix for the "DEGRADED" 400 (`_model_unavailable` in `backend/app/rag/retriever.py`), so merging conflicts in that file in two places. `backend/app/config.py` and `backend/.env.example` also changed on both sides but merge cleanly. Keep one of the two outage checks, not both, and run the tests in §15 afterwards.
+- **Merge with `main`:** `main` had its own fix for the "DEGRADED" 400. The merge (branch `merge/local-embeddings-to-main`) keeps `main`'s version, `_model_unavailable`, in both retriever copies; the earlier `_is_unavailable_400` is gone.
+- **Frozen Five-Page agent:** `backend/app/llm/client.py` is a frozen file, so `tests/test_five_page_agent_frozen.py` fails until the owner approves the change and `python frozen/five_page_agent.py` is run (see `docs/FROZEN_FIVE_PAGE_AGENT_CHANGES.md`).
 - **The model weights were deleted from the server** on 23 Dec 2026 (`models/`, git-ignored, 1.2 GB). They're not in Git and don't need recovering: the service downloads the same pinned revision again. See §16 before restarting the `embeddings` container.
 - **hit@1 is lower than the old model's** (§7.3). If citations need to be sharper, the options are a larger Qwen3 model (4B, which needs a GPU), a reranker over the top ~10 chunks, or cleaning the knowledge base: 54 of 279 chunks are unreadable or garbled Hindi text, and 45 carry the Gazette page header.
 - **The `test_prompt_injection_probe.py` live chat failure** (§7.1) is worth a separate look at the chat model.
@@ -326,16 +327,17 @@ The node makes one query per distinct rule finding, passes them all to one `retr
 |---|---|
 | Answers | `retrieval_mode = embedding` |
 | Times out, refuses the connection, or returns 429 or 5xx | Fallback |
-| Returns 400 with "degraded", "cannot be invoked", "not available" or "unavailable" in the message | Fallback; `embedding_error = ModelUnavailable` |
+| Returns 400 with "degraded" or "cannot be invoked" in the message or body | Fallback |
+| Returns 404 (model not served, including a wrong model name) or 410 (end of life) | Fallback. A wrong `NVIDIA_EMBED_MODEL` therefore shows up as a fallback, not an error: check `retrieval_mode`. |
 | Returns 400 with "image input" | Each query is retried on its own as text |
-| Returns any other 400, or 401, 403 or 404 (for example a wrong model name) | The error is raised. It's a configuration mistake, so it isn't hidden. |
+| Returns any other 400, or 401 or 403 | The error is raised, so a real request or key problem isn't hidden. |
 
 In the fallback, each query uses the first of these that works:
 
 1. **Stored topic vector** (`topic_embeddings.json`): used when the query matches one of the 7 stored topics. It's the same cosine search. The file is ignored if its model or width differs from the configured one.
 2. **Keyword search**: Postgres full-text search over the same approved chunks.
 
-The `rag_retrieval` stage then records `topic_embeddings`, `text_search` or `topic_embeddings+text_search` as its `retrieval_mode`, plus the `embedding_error`.
+The `rag_retrieval` stage then records `topic_embeddings`, `text_search` or `topic_embeddings+text_search` as its `retrieval_mode`, plus the error class as `embedding_error` (for example `BadRequestError`).
 
 The single-query `retrieve()`, used by ROPA enrichment (`app/agents/ropa/services/enrichment_service.py`), **does not have this fallback**: if embedding fails, ROPA logs a warning and continues without regulatory context.
 

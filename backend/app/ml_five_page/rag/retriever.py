@@ -168,14 +168,30 @@ async def _search(
 # full-text search over the same approved chunks. It ranks less finely than the embeddings do, so the stage records that it was used
 # (`retrieval_mode`), and the citation checks downstream apply to what it returns exactly as they do to anything else.
 _EMBEDDING_UNAVAILABLE = (openai.APITimeoutError, openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError)
-# A 400 that says the hosted model itself cannot run (NVIDIA answers "DEGRADED function cannot be invoked" while a model is down on
-# their side), not that the request was wrong. It is an outage like a timeout, so it gets the same fallback search.
-_UNAVAILABLE_400_MARKERS = ("degraded", "cannot be invoked", "not available", "unavailable")
 
 
-def _is_unavailable_400(exc: openai.BadRequestError) -> bool:
-    message = str(exc).lower()
-    return any(marker in message for marker in _UNAVAILABLE_400_MARKERS)
+def _model_unavailable(exc: Exception) -> bool:
+    """The service answered, but says the embedding model itself cannot be used right now: NVIDIA's 400 "DEGRADED function cannot be
+    invoked" (seen live on 22 Dec 2026 for nemotron-3.5-embed-1b), 404 (the model is not served for this account) or 410 (end of life).
+    These are an outage of the model, not a fault in our request, so they take the same fallback as a timeout. Any other 400 is still
+    raised: it may be a real bug in what we send."""
+    if not isinstance(exc, openai.APIStatusError):
+        return False
+    if exc.status_code in (404, 410):
+        return True
+    # The SDK's message is only "Error code: 400" for NVIDIA's application/problem+json answer; the reason is in the parsed body.
+    text = f"{exc} {exc.body}".lower()
+    return exc.status_code == 400 and ("degraded" in text or "cannot be invoked" in text)
+
+
+def _use_fallback(stats: dict, exc: Exception) -> None:
+    status = getattr(exc, "status_code", None)
+    logger.warning(
+        "Embedding service unavailable (%s%s); using stored topic embeddings, then keyword search",
+        type(exc).__name__, f" {status}" if status else "",
+    )
+    stats["mode"] = "fallback"
+    stats["embedding_error"] = type(exc).__name__
 
 
 _WORDS = re.compile(r"[A-Za-z]{4,}")
@@ -338,24 +354,24 @@ async def retrieve_many(
                 embeddings[query_text] = vector
                 _cache_put(query_text, vector)
         except openai.BadRequestError as exc:
-            if _is_unavailable_400(exc):
-                logger.warning("Embedding model unavailable at the provider (%s); using stored topic embeddings, then keyword search", exc)
-                stats["mode"] = "fallback"
-                stats["embedding_error"] = "ModelUnavailable"
-            elif "image input" not in str(exc).lower():
-                raise
-            else:
+            if "image input" in str(exc).lower():
                 for query_text, original in ((t, q) for q in queries for t in [text_only_query(q)] if t in pending):
                     if query_text in embeddings:
                         continue
                     stats["embed_calls"] += 1
                     embeddings[query_text] = await _embed_one(original, query_text, llm_client)
+            elif _model_unavailable(exc):
+                _use_fallback(stats, exc)
+            else:
+                raise
         except _EMBEDDING_UNAVAILABLE as exc:
             # The service did not answer within its deadline (hedged requests included). Search the same chunks by keyword instead of
             # giving the analysis up: the provisions are still found and the checks on what the model cites still apply.
-            logger.warning("Embedding service unavailable (%s); using stored topic embeddings, then keyword search", type(exc).__name__)
-            stats["mode"] = "fallback"
-            stats["embedding_error"] = type(exc).__name__
+            _use_fallback(stats, exc)
+        except openai.APIStatusError as exc:
+            if not _model_unavailable(exc):
+                raise
+            _use_fallback(stats, exc)       # 404 / 410: the model is not served
         stats["embed_ms"] = int((time.perf_counter() - started) * 1000)
 
     started = time.perf_counter()

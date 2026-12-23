@@ -29,7 +29,7 @@ describe("navigation", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Privacy Policy" }));
     expect(screen.getByTestId("consent-stub")).toHaveTextContent("five-page");
-    fireEvent.click(screen.getByRole("button", { name: "Breach" }));
+    fireEvent.click(screen.getByRole("button", { name: "Data Breach" }));
     expect(await screen.findByText("breach")).toBeInTheDocument();
   });
 

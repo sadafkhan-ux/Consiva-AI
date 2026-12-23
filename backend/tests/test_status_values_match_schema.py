@@ -31,7 +31,7 @@ MIGRATIONS = BACKEND / "migrations"
 # `status text not null ... check (status in ('a','b'))` inside a CREATE TABLE, and
 # `alter table t add constraint ... check (status in ('a','b'))` when one is widened.
 _CHECK_IN = r"check\s*\(\s*status\s+in\s*\((.*?)\)\s*\)"
-_VALUE = re.compile(r"'([a-z_]+)'")
+_VALUE = re.compile(r"'([a-z0-9_]+)'")
 
 
 def _allowed(table: str) -> set[str]:

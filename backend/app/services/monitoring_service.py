@@ -1,6 +1,6 @@
 """Continuous Monitoring (Build Plan Component 9): scheduling due re-scans and, once a
 scheduled scan completes, diffing it against the approved baseline and re-entering the
-flow (new Action + a real analysis run) when the diff is material — "nothing changes
+flow (a real analysis run) when the diff is material — "nothing changes
 silently" (master reference §3/§11)."""
 
 import logging
@@ -123,7 +123,7 @@ async def maybe_run_diff_after_scan(scan_id: uuid.UUID) -> None:
     for a manually-requested scan (no schedule references it). For a schedule-
     triggered scan: establishes the baseline if this is the schedule's first scan,
     otherwise diffs against the current baseline, persists the diff, and — only when
-    the diff is material — creates a review Action and triggers a real analysis run
+    the diff is material — triggers a real analysis run
     (findings re-enter human review exactly like any other scan's would)."""
     async with async_session_factory() as db:
         schedule = await monitoring_repository.schedule_by_triggered_scan(db, scan_id)
