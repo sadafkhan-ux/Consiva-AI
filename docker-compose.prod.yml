@@ -17,6 +17,7 @@
 #   backend  -- FastAPI API.            Starts only after `migrate` completed successfully.
 #   worker   -- app.jobs.worker.        Starts only after `migrate` AND a healthy backend.
 #   frontend -- nginx serving the SPA, and the ONLY published entrypoint. After a healthy backend.
+#   embeddings -- local embedding model for RAG (Qwen/Qwen3-Embedding-0.6B on CPU, ./embeddings). Not published to the host.
 #
 # Requires Docker Compose >= 2.20 (`depends_on: condition: service_completed_successfully`).
 # scripts/deploy.sh checks this and refuses to continue on an older one.
@@ -61,6 +62,17 @@ name: consiva
 
 # The one database URL (the OWNER role) that migrate, backend and worker all use. Defined once so
 # the three cannot drift. Never put a literal password here: it comes from /opt/consiva/.env.
+# Embeddings for RAG come from the local `embeddings` service (23 Dec 2026: NVIDIA's hosted embedding model went DEGRADED and refused every
+# request). The service answers the same request NVIDIA did. Local CPU inference takes 0.2-0.5s a query and does not hang, so a call is not
+# hedged (EMBED_MAX_RETRIES=0: duplicates would only queue behind each other on the same cores) and gets a longer deadline.
+x-embedding-env: &embedding_env
+  EMBED_API_BASE_URL: "${EMBED_API_BASE_URL:-http://embeddings:8090/v1}"
+  EMBED_TIMEOUT_SECONDS: "${EMBED_TIMEOUT_SECONDS:-60}"
+  EMBED_MAX_RETRIES: "${EMBED_MAX_RETRIES:-0}"
+  EMBED_HEDGE_AFTER_SECONDS: "${EMBED_HEDGE_AFTER_SECONDS:-30}"
+  # Knowledge chunks (~350 tokens) take ~2-3s each on CPU: send at most 4 per request, each request with its own deadline.
+  EMBED_MAX_INPUTS_PER_REQUEST: "${EMBED_MAX_INPUTS_PER_REQUEST:-4}"
+
 x-database-url: &database_url postgresql+asyncpg://consiva:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /opt/consiva/.env}@db:5432/consiva
 
 services:
@@ -126,6 +138,7 @@ services:
     env_file:
       - ./backend/.env
     environment:
+      <<: *embedding_env
       # Connections the API may hold. The application default (3 + 2) was sized for a 15-connection hosted pooler; on this deployment's own database (100 connections)
       # it let five simultaneous requests exhaust it. Every request now returns its connection before doing slow work, and 10 + 10 lets a hundred or more people
       # poll their scans at once. Add up the services before raising: backend + each worker replica (WORKER_DB_POOL_SIZE + WORKER_DB_MAX_OVERFLOW) must stay
@@ -260,6 +273,7 @@ services:
     env_file:
       - ./backend/.env
     environment:
+      <<: *embedding_env
       APP_ENV: "${APP_ENV:?set APP_ENV in /opt/consiva/.env (use: production)}"
       # Same override as backend -- see the `db` service comment above.
       #
@@ -311,6 +325,9 @@ services:
         condition: service_healthy
       db:
         condition: service_healthy
+      # Started, not healthy: while the model loads, retrieval falls back to stored topic embeddings and keyword search.
+      embeddings:
+        condition: service_started
       # Stated explicitly even though backend already implies it: the worker is the process that
       # runs the cross-tenant sweeps, and it must not start on a schema that failed to migrate
       # regardless of how backend's own dependencies are ever changed.
@@ -337,6 +354,31 @@ services:
     # restart: unless-stopped already handles.
     healthcheck:
       disable: true
+
+  # Local embedding model for RAG: Qwen/Qwen3-Embedding-0.6B (1024 dims, the width of knowledge_chunks.embedding) on CPU, behind an
+  # OpenAI-compatible /v1/embeddings. See embeddings/app.py. The weights (1.2 GB) are downloaded ONCE, at the pinned revision, into
+  # ./models/hf on first start (needs internet then; ~1 min), and read from there afterwards. Ready about 20s after start once present.
+  # Changing the model or its revision means re-embedding the knowledge base: see docs/EMBEDDINGS_QWEN3.md.
+  embeddings:
+    build:
+      context: ./embeddings
+      dockerfile: Dockerfile
+    image: consiva-embeddings:latest
+    restart: unless-stopped
+    cpus: ${EMBEDDINGS_CPUS:-6.0}
+    environment:
+      EMBED_MODEL_ID: "Qwen/Qwen3-Embedding-0.6B"
+      EMBED_MODEL_REVISION: "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+      EMBED_THREADS: "${EMBEDDINGS_THREADS:-6}"
+      # Texts encoded together. Knowledge chunks are ~350 tokens; at 16 a batch of them pushed the container to its memory limit.
+      EMBED_BATCH_SIZE: "${EMBEDDINGS_BATCH_SIZE:-4}"
+    volumes:
+      - ./models/hf:/models
+    expose:
+      - "8090"
+    networks:
+      - consiva
+    mem_limit: 8g
 
   # Local scan-data cleanup, for BOTH scanning agents. Every few minutes it clears what finished scans produced (extracted text and HTML, evidence, findings, assessments, embeddings, stored
   # reports) and keeps each scan's history: id, website, status, times, failure reason. It never drops a table or column, and it STOPS if the database is not the one named in

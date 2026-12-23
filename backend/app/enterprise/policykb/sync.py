@@ -79,6 +79,17 @@ async def default_query_embedder(texts: list[str]) -> list[list[float]]:
     return await client.embed(texts, input_type="query")
 
 
+def _batch_timeout(n: int) -> float:
+    """EMBED_TIMEOUT_S for one request (NVIDIA, as before). When the client splits a batch into several requests (the local CPU model, see
+    Settings.embed_max_inputs_per_request), each of them has its own deadline, so the batch gets that many deadlines."""
+    from app.config import get_settings
+    s = get_settings()
+    per_request = s.embed_max_inputs_per_request
+    if not per_request or n <= per_request:
+        return EMBED_TIMEOUT_S
+    return max(EMBED_TIMEOUT_S, -(-n // per_request) * s.embed_timeout_seconds)
+
+
 async def embed_all(texts: list[str], embedder: Embedder) -> list[list[float]]:
     """Embed in batches, retrying each batch; one batch that cannot be embedded fails the whole call (the caller then keeps the last verified version)."""
     out: list[list[float]] = []
@@ -87,7 +98,7 @@ async def embed_all(texts: list[str], embedder: Embedder) -> list[list[float]]:
         last: Exception | None = None
         for attempt in range(EMBED_ATTEMPTS):
             try:
-                vectors = await asyncio.wait_for(embedder(batch), timeout=EMBED_TIMEOUT_S)
+                vectors = await asyncio.wait_for(embedder(batch), timeout=_batch_timeout(len(batch)))
                 if len(vectors) != len(batch):
                     raise EmbeddingFailed(f"the embedding model returned {len(vectors)} vectors for {len(batch)} passages")
                 dim = embedding_dimension()

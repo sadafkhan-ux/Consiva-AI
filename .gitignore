@@ -42,3 +42,6 @@ backups/
 
 # ML training reports (PDFs of scanned sites): local data, never committed
 ml_training_data/
+
+# Downloaded model weights (embeddings service, ./models/hf) -- 1.2 GB, fetched on first start
+models/

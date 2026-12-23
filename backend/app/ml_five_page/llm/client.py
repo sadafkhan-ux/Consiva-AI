@@ -498,7 +498,24 @@ class NvidiaLLMClient(BaseLLMClient):
         # Hedged and bounded: see Settings.embed_hedge_after_seconds for the measurement behind these numbers. The SDK's own retries are
         # off (`max_retries=0`); the hedging below is the retry, and it runs requests alongside each other instead of one after another.
         s = self._settings
+        per_request = getattr(s, "embed_max_inputs_per_request", 0)
+        if isinstance(per_request, int) and 0 < per_request < len(texts):
+            # A CPU-served model (the local Qwen3 service) takes ~2s a knowledge chunk: a batch of 32 is past any sensible deadline as one
+            # request, but well inside it as several small ones, each with its own deadline. Order is kept.
+            vectors: list[list[float]] = []
+            for i in range(0, len(texts), per_request):
+                vectors.extend(await self.embed(texts[i:i + per_request], input_type=input_type))
+            return vectors
         transport = self._client
+        embed_base_url = s.nvidia_api_base_url
+        separate_url = getattr(s, "embed_api_base_url", None)
+        if isinstance(separate_url, str) and separate_url:
+            # A separate embedding endpoint (the local Qwen3 service, see Settings.embed_api_base_url): same request, its own URL and key.
+            embed_base_url = separate_url
+            transport = getattr(self, "_embed_client", None)
+            if transport is None:
+                key = getattr(s, "embed_api_key", None)
+                transport = self._embed_client = AsyncOpenAI(base_url=separate_url, api_key=key if isinstance(key, str) and key else "not-needed")
         if isinstance(transport, AsyncOpenAI):
             transport = transport.with_options(timeout=s.embed_timeout_seconds, max_retries=0)
 
@@ -514,7 +531,7 @@ class NvidiaLLMClient(BaseLLMClient):
 
         response = await hedged(
             request, hedge_after=s.embed_hedge_after_seconds, extra=s.embed_max_retries, deadline=s.embed_timeout_seconds,
-            base_url=str(s.nvidia_api_base_url),
+            base_url=str(embed_base_url),
         )
         embeddings = [item.embedding for item in response.data]
         used = getattr(response, "usage", None)

@@ -191,16 +191,18 @@ async def check_embedding_api(client: httpx.AsyncClient) -> CheckResult:
     the key check (a free model-list call) can never show, and which makes every analysis fail at RAG retrieval until someone changes the model."""
     s = get_settings()
     label, source = "Embedding model (RAG)", "embedding_api"
-    if not s.nvidia_api_key:
+    separate_url = getattr(s, "embed_api_base_url", None)
+    base_url, api_key = (separate_url, getattr(s, "embed_api_key", None) or "not-needed") if separate_url else (s.nvidia_api_base_url, s.nvidia_api_key)
+    if not api_key:
         return CheckResult(source, label, False, "No NVIDIA API key is set, so embeddings cannot be generated.", None, definitive=True, severity="critical", title="Embedding API key is missing",
                            action="Set NVIDIA_API_KEY in backend/.env and restart the backend and worker.")
     started = time.monotonic()
     try:
-        r = await client.post(f"{s.nvidia_api_base_url.rstrip('/')}/embeddings", headers={"Authorization": f"Bearer {s.nvidia_api_key}"},
+        r = await client.post(f"{base_url.rstrip('/')}/embeddings", headers={"Authorization": f"Bearer {api_key}"},
                               json={"model": s.nvidia_embed_model, "input": ["ping"], "input_type": "query", "truncate": "END", "dimensions": s.nvidia_embed_dimensions}, timeout=20)   # the same request the application makes (dimensions included): without it the model answers at its own default size and the check would report a mismatch that is not real
     except Exception as exc:
         return CheckResult(source, label, False, f"The embedding service could not be reached: {scrub(type(exc).__name__ + ' ' + str(exc), 160)}", _ms(started), severity="critical",
-                           title="The embedding service is unreachable", action="Check the network and NVIDIA_API_BASE_URL; it may be a passing outage.")
+                           title="The embedding service is unreachable", action="Check the network and EMBED_API_BASE_URL (or NVIDIA_API_BASE_URL when that is unset); for the local service, check the `embeddings` container.")
     ms = _ms(started)
     if r.status_code == 200:
         dims = len(((r.json().get("data") or [{}])[0].get("embedding")) or [])

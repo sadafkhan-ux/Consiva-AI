@@ -168,6 +168,16 @@ async def _search(
 # full-text search over the same approved chunks. It ranks less finely than the embeddings do, so the stage records that it was used
 # (`retrieval_mode`), and the citation checks downstream apply to what it returns exactly as they do to anything else.
 _EMBEDDING_UNAVAILABLE = (openai.APITimeoutError, openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError)
+# A 400 that says the hosted model itself cannot run (NVIDIA answers "DEGRADED function cannot be invoked" while a model is down on
+# their side), not that the request was wrong. It is an outage like a timeout, so it gets the same fallback search.
+_UNAVAILABLE_400_MARKERS = ("degraded", "cannot be invoked", "not available", "unavailable")
+
+
+def _is_unavailable_400(exc: openai.BadRequestError) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in _UNAVAILABLE_400_MARKERS)
+
+
 _WORDS = re.compile(r"[A-Za-z]{4,}")
 # Words that are in every query or in every provision, so they say nothing about which provision is meant.
 _STOP_WORDS = frozenset({
@@ -328,13 +338,18 @@ async def retrieve_many(
                 embeddings[query_text] = vector
                 _cache_put(query_text, vector)
         except openai.BadRequestError as exc:
-            if "image input" not in str(exc).lower():
+            if _is_unavailable_400(exc):
+                logger.warning("Embedding model unavailable at the provider (%s); using stored topic embeddings, then keyword search", exc)
+                stats["mode"] = "fallback"
+                stats["embedding_error"] = "ModelUnavailable"
+            elif "image input" not in str(exc).lower():
                 raise
-            for query_text, original in ((t, q) for q in queries for t in [text_only_query(q)] if t in pending):
-                if query_text in embeddings:
-                    continue
-                stats["embed_calls"] += 1
-                embeddings[query_text] = await _embed_one(original, query_text, llm_client)
+            else:
+                for query_text, original in ((t, q) for q in queries for t in [text_only_query(q)] if t in pending):
+                    if query_text in embeddings:
+                        continue
+                    stats["embed_calls"] += 1
+                    embeddings[query_text] = await _embed_one(original, query_text, llm_client)
         except _EMBEDDING_UNAVAILABLE as exc:
             # The service did not answer within its deadline (hedged requests included). Search the same chunks by keyword instead of
             # giving the analysis up: the provisions are still found and the checks on what the model cites still apply.

@@ -31,6 +31,15 @@ class Settings(BaseSettings):
     nvidia_llm_model: str
     nvidia_embed_model: str
     nvidia_embed_dimensions: int = 1024
+    # Where EMBEDDINGS are requested, when not from NVIDIA. Set (23 Dec 2026) to the local `embeddings` service (Qwen/Qwen3-Embedding-0.6B, see
+    # /embeddings/app.py) after NVIDIA's hosted embedding model went DEGRADED. That service takes the same request NVIDIA does, so
+    # NVIDIA_EMBED_MODEL / NVIDIA_EMBED_DIMENSIONS keep their meaning (the model name sent, and the vector width). Unset = NVIDIA, as before.
+    # Chat (NVIDIA_LLM_MODEL) is never affected.
+    embed_api_base_url: str | None = None
+    embed_api_key: str | None = None
+    # Most texts sent in ONE embedding request; a longer list is split into several requests, in order. 0 = no limit (NVIDIA, as before).
+    # docker-compose.prod.yml sets 4 for the local CPU service, where four knowledge chunks take ~8-12s.
+    embed_max_inputs_per_request: int = Field(default=0, ge=0, le=256)
 
     # Provider selection for the Consent Agent's reasoning/structured-output step
     # ONLY -- embeddings (RAG) always use NVIDIA regardless of this setting, since
