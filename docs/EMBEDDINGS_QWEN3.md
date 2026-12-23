@@ -1,6 +1,6 @@
 # RAG embeddings moved to Qwen3-Embedding-0.6B (self-hosted)
 
-**Date:** 23 Dec 2026 · **Branch:** `server-scan-fixes-20261214` (changes not yet committed) · **Server:** this host (x86_64, 16 cores, 31 GB RAM, no GPU)
+**Date:** 23 Dec 2026 · **Branch:** `recovery/local-embeddings-20261223` (code commit `526d751`, on top of `8e18e6f` from `server-scan-fixes-20261214`) · **Server:** this host (x86_64, 16 cores, 31 GB RAM, no GPU)
 
 ## 1. Summary
 
@@ -43,7 +43,7 @@ I tried Hugging Face TEI 1.8.3 (CPU image) first. On this CPU (Xeon Gold 5220, A
 | `embeddings/app.py` | FastAPI service exposing `POST /v1/embeddings` (OpenAI-compatible), `GET /health` and `GET /v1/models`. It accepts the request the backend already sent to NVIDIA (`input_type` query/passage, `dimensions`, `encoding_format` float/base64). It returns a 404 for a model name it doesn't serve, and runs one encode at a time. |
 | `embeddings/Dockerfile` | `python:3.12-slim`, runs as a non-root user (uid 10001), with a healthcheck. The weights are **not** baked into the image; they're downloaded into the `/models` volume on first start. |
 | `embeddings/requirements.txt` | Direct dependencies: torch 2.5.1+cpu, sentence-transformers 3.4.1, transformers 4.51.3, fastapi 0.115.6, uvicorn 0.34.0. |
-| `embeddings/requirements.lock.txt` | `pip freeze` of the built image (45 packages); the Dockerfile installs from this file. Checked identical to the running image. |
+| `embeddings/requirements.lock.txt` | `pip freeze` of the built image (43 packages); the Dockerfile installs from this file. Checked identical to the running image. |
 | `backend/tests/test_local_embedding_endpoint.py` | Tests: requests go to the separate endpoint and the chat transport isn't touched; long lists are split in order; the policy-KB timeout scales. Covers both client copies. |
 | `backend/tests/test_rag_degraded_model_fallback.py` | Tests: a "DEGRADED" 400 falls back to stored vectors and keyword search; any other 400 still raises. Covers both retriever copies. |
 | `docs/EMBEDDINGS_QWEN3.md` | This report. |
@@ -210,7 +210,8 @@ The service processes one encode at a time, so concurrent scans queue for it. A 
 **Requirements:** Docker with Compose 2.20 or later, about 4 GB free disk (2 GB image plus 1.2 GB model), 8 GB RAM for the embedding service, and internet access on the first start.
 
 ```bash
-git checkout server-scan-fixes-20261214        # once these changes are committed
+git fetch origin
+git switch recovery/local-embeddings-20261223
 cp backend/.env.example backend/.env           # fill in NVIDIA_API_KEY, NVIDIA_LLM_MODEL, etc.
 #   NVIDIA_EMBED_MODEL=Qwen/Qwen3-Embedding-0.6B
 #   NVIDIA_EMBED_DIMENSIONS=1024
@@ -270,14 +271,134 @@ Possible only if NVIDIA serves a model again.
 
 1. Remove `EMBED_API_BASE_URL` from the compose `x-embedding-env` block (or set it to empty) and set `NVIDIA_EMBED_MODEL` back in `backend/.env`.
 2. Restore the old vectors: `python -m tools.reembed_knowledge_base --restore --backup-file /out/knowledge_embeddings_before_qwen3.json` (same mounts as §5 step 4), or `pg_restore` the dump.
-3. Restore the topic files: `git checkout HEAD~ -- backend/app/rag/topic_embeddings.json backend/app/ml_five_page/rag/topic_embeddings.json` (or the commit before this change).
+3. Restore the topic files: `git checkout 8e18e6f -- backend/app/rag/topic_embeddings.json backend/app/ml_five_page/rag/topic_embeddings.json` (`8e18e6f` is the commit before this change).
 4. Rebuild the backend image and restart backend and worker.
 
 Vectors from different models must never be mixed. The query cache is keyed by model name, and the topic file is ignored when its model doesn't match.
 
 ## 12. Open items
 
-- **Nothing is committed.** The changes are in the working tree of `server-scan-fixes-20261214`.
+- **Not merged into `main`.** `main` has its own, separate fix for the "DEGRADED" 400 (`_model_unavailable` in `backend/app/rag/retriever.py`), so merging conflicts in that file in two places. `backend/app/config.py` and `backend/.env.example` also changed on both sides but merge cleanly. Keep one of the two outage checks, not both, and run the tests in §15 afterwards.
+- **The model weights were deleted from the server** on 23 Dec 2026 (`models/`, git-ignored, 1.2 GB). They're not in Git and don't need recovering: the service downloads the same pinned revision again. See §16 before restarting the `embeddings` container.
 - **hit@1 is lower than the old model's** (§7.3). If citations need to be sharper, the options are a larger Qwen3 model (4B, which needs a GPU), a reranker over the top ~10 chunks, or cleaning the knowledge base: 54 of 279 chunks are unreadable or garbled Hindi text, and 45 carry the Gazette page header.
 - **The `test_prompt_injection_probe.py` live chat failure** (§7.1) is worth a separate look at the chat model.
 - **`~/.docker/config.json` holds a ghcr.io login that the registry rejects.** It's harmless now (nothing pulls from ghcr), but it will block a future ghcr pull until it's removed or refreshed.
+
+## 13. Architecture
+
+```
+ scan (backend API / worker)
+   │
+   ├─ main agent       app/agents/consent_agent/nodes/retrieve_rag.py
+   │                     └─ app/rag/retriever.py ───────────────┐
+   ├─ ML Five-Page     app/ml_five_page/agents/consent_agent/   │
+   │                   nodes/retrieve_rag.py                    │
+   │                     └─ app/ml_five_page/rag/retriever.py ──┤
+   │                                                            ▼
+   │                              NvidiaLLMClient.embed()  (one copy per module)
+   │                                │ EMBED_API_BASE_URL set          │ unset
+   │                                ▼                                 ▼
+   │                     embeddings:8090/v1/embeddings       NVIDIA_API_BASE_URL
+   │                     (embeddings/app.py, Qwen3, CPU)     (previous behaviour)
+   │                                │ 1024-dim unit vector
+   │                                ▼
+   │                     Postgres + pgvector: knowledge_chunks.embedding vector(1024)
+   │                                │ top 3 chunks per query, at most 8 per scan
+   ▼                                ▼
+ chat LLM (NVIDIA_LLM_MODEL, unchanged) ◄── retrieved provisions
+```
+
+- `NvidiaLLMClient` keeps its name, but its `embed()` no longer has to go to NVIDIA. Chat calls use a different transport and are never sent to the local service.
+- The policy knowledge base (`app/enterprise/policykb/sync.py`) and `python -m app.rag.ingest` embed through the same client.
+- Query vectors are cached in the process (256 entries, least recently used), keyed by model, width and text.
+
+### Five-Page ML integration
+
+`app/ml_five_page` has its own copies of the client, retriever and topic vectors, but shares `app/config.py`, so the same `EMBED_*` variables apply to both. The retriever copies differ only in their imports. **Any change to one copy must be made in the other**; the tests in §15 run against both.
+
+The node makes one query per distinct rule finding, passes them all to one `retrieve_many()` call, then merges and de-duplicates the chunks.
+
+## 14. Fallback when the model is unavailable
+
+`retrieve_many()`, in both modules:
+
+| What the embedding endpoint does | Result |
+|---|---|
+| Answers | `retrieval_mode = embedding` |
+| Times out, refuses the connection, or returns 429 or 5xx | Fallback |
+| Returns 400 with "degraded", "cannot be invoked", "not available" or "unavailable" in the message | Fallback; `embedding_error = ModelUnavailable` |
+| Returns 400 with "image input" | Each query is retried on its own as text |
+| Returns any other 400, or 401, 403 or 404 (for example a wrong model name) | The error is raised. It's a configuration mistake, so it isn't hidden. |
+
+In the fallback, each query uses the first of these that works:
+
+1. **Stored topic vector** (`topic_embeddings.json`): used when the query matches one of the 7 stored topics. It's the same cosine search. The file is ignored if its model or width differs from the configured one.
+2. **Keyword search**: Postgres full-text search over the same approved chunks.
+
+The `rag_retrieval` stage then records `topic_embeddings`, `text_search` or `topic_embeddings+text_search` as its `retrieval_mode`, plus the `embedding_error`.
+
+The single-query `retrieve()`, used by ROPA enrichment (`app/agents/ropa/services/enrichment_service.py`), **does not have this fallback**: if embedding fails, ROPA logs a warning and continues without regulatory context.
+
+## 15. API reference and tests
+
+### Endpoints of the `embeddings` service (port 8090, no authentication, Docker network only)
+
+| Endpoint | Answer |
+|---|---|
+| `GET /health` | 200 with `status`, `model`, `revision`, `dimensions` |
+| `GET /v1/models` | OpenAI-style list with the one model |
+| `POST /v1/embeddings` | OpenAI-style embeddings |
+
+`POST /v1/embeddings` fields:
+
+| Field | Notes |
+|---|---|
+| `input` | A string or a list of 1 to 256 non-empty strings (`EMBED_MAX_INPUTS`) |
+| `model` | Optional. `Qwen/Qwen3-Embedding-0.6B` or `Qwen3-Embedding-0.6B`; anything else gives 404 |
+| `input_type` | `query` (adds the instruction) or `passage` (**the default**). Always send `query` for searches. |
+| `dimensions` | 32 to 1024; default 1024. The database needs 1024. |
+| `encoding_format` | `float` (default) or `base64` (little-endian float32, what the OpenAI SDK asks for) |
+| `truncate`, `user` | Accepted and ignored; input is always cut at 8192 tokens |
+
+With port 8090 published (§9):
+
+```bash
+curl -s http://127.0.0.1:8090/v1/embeddings -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen3-Embedding-0.6B","input":["consent withdrawal"],"input_type":"query","dimensions":1024}'
+```
+
+`embeddings/app.py` defaults to `EMBED_BATCH_SIZE=16` when run on its own; compose sets 4. Set 4 yourself if you run it without compose.
+
+### Running the tests
+
+The production image doesn't contain pytest. Use a local environment with Python 3.12 or later:
+
+```bash
+cd backend
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.lock.txt
+export NVIDIA_API_KEY=x NVIDIA_LLM_MODEL=x NVIDIA_EMBED_MODEL=x \
+       DATABASE_URL=postgresql+asyncpg://x:x@127.0.0.1:1/x   # placeholders: these tests use no network or database
+python -m pytest -q tests/test_local_embedding_endpoint.py tests/test_rag_degraded_model_fallback.py \
+  tests/test_rag_text_only_query.py tests/test_rag_batching_performance.py
+```
+
+After the recovery commit, these four files were run against the committed code in a container without network: **65 passed**. The full regression in §10 was not repeated.
+
+## 16. Troubleshooting
+
+| Symptom | Likely cause and what to do |
+|---|---|
+| `embeddings` keeps restarting with a permission error on `/models` | `models/hf` is missing or owned by root; the service runs as uid 10001. `mkdir -p models/hf && sudo chown 10001:10001 models/hf`, then `docker compose -f docker-compose.prod.yml up -d --force-recreate embeddings`. |
+| `models/` was deleted while the service was running | The running container keeps answering from memory, but needs the weights at its next start. Create the folder as above and recreate the container when there's internet access. It downloads 1.2 GB. |
+| First start is slow or unhealthy | It's downloading the weights. Follow `docker compose -f docker-compose.prod.yml logs -f embeddings` until "Loaded Qwen/Qwen3-Embedding-0.6B". The health check allows 10 minutes. |
+| 404 "The model … is not served here" | `NVIDIA_EMBED_MODEL` in `backend/.env` isn't `Qwen/Qwen3-Embedding-0.6B`. Fix it and recreate backend and worker. |
+| Requests still go to NVIDIA | `EMBED_API_BASE_URL` is unset. Compose sets it; outside Docker, set it yourself. |
+| Backend on the host can't resolve `embeddings` | That name exists only inside Docker. Publish the port and use `http://127.0.0.1:8090/v1` (§9). |
+| Timeouts on long lists | Set `EMBED_MAX_INPUTS_PER_REQUEST=4` and `EMBED_TIMEOUT_SECONDS=60`. |
+| Container killed (out of memory) | Lower `EMBEDDINGS_BATCH_SIZE`. The limit is 8 GB. |
+| `retrieval_mode` isn't `embedding` | The fallback ran. Read `embedding_error` on the stage and the service's logs. |
+| "Stored topic embeddings were made with a different model or width" | Regenerate both topic files (§5, step 5). |
+| Retrieval works but the results are irrelevant | The chunks may still hold NVIDIA vectors. Re-embed them (§9). |
+
+**Checks after a deployment:** `/health` answers; the quick check in §9 prints 1024; the monitoring check "Embedding model (RAG)" is ok; and a new scan records `retrieval_mode = embedding`.
