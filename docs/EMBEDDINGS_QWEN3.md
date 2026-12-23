@@ -279,7 +279,7 @@ Vectors from different models must never be mixed. The query cache is keyed by m
 ## 12. Open items
 
 - **Merge with `main`:** `main` had its own fix for the "DEGRADED" 400. The merge (branch `merge/local-embeddings-to-main`) keeps `main`'s version, `_model_unavailable`, in both retriever copies; the earlier `_is_unavailable_400` is gone.
-- **Frozen Five-Page agent:** `backend/app/llm/client.py` is a frozen file, so `tests/test_five_page_agent_frozen.py` fails until the owner approves the change and `python frozen/five_page_agent.py` is run (see `docs/FROZEN_FIVE_PAGE_AGENT_CHANGES.md`).
+- **Frozen Five-Page agent:** the change to `backend/app/llm/client.py` was approved by the owner on 23 Dec 2026 and the manifest was regenerated (see `docs/FROZEN_FIVE_PAGE_AGENT_CHANGES.md`). Any further change to a frozen file needs a new approval.
 - **The model weights were deleted from the server** on 23 Dec 2026 (`models/`, git-ignored, 1.2 GB). They're not in Git and don't need recovering: the service downloads the same pinned revision again. See §16 before restarting the `embeddings` container.
 - **hit@1 is lower than the old model's** (§7.3). If citations need to be sharper, the options are a larger Qwen3 model (4B, which needs a GPU), a reranker over the top ~10 chunks, or cleaning the knowledge base: 54 of 279 chunks are unreadable or garbled Hindi text, and 45 carry the Gazette page header.
 - **The `test_prompt_injection_probe.py` live chat failure** (§7.1) is worth a separate look at the chat model.

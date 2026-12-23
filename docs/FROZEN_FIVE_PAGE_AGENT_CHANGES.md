@@ -2,6 +2,18 @@
 
 Each entry is a change the owner asked for after the freeze. The manifest (`five_page_agent.manifest.json`) was regenerated after it, and the full backend suite was run.
 
+## 23 Dec 2026: embeddings can come from a separate endpoint, the local Qwen3 service (owner-approved 2026-12-23)
+
+NVIDIA's hosted embedding model `nvidia/nemotron-3.5-embed-1b` went DEGRADED and refused every request. Embeddings now come from the local `embeddings` service (`Qwen/Qwen3-Embedding-0.6B`); see `docs/EMBEDDINGS_QWEN3.md`.
+
+| File | Change |
+|---|---|
+| `backend/app/llm/client.py` | `NvidiaLLMClient.embed()`: when `EMBED_API_BASE_URL` is set, embedding requests go to that endpoint through their own client; when `EMBED_MAX_INPUTS_PER_REQUEST` is above 0, a longer list is split into several requests, in order. With both unset it behaves as before |
+| `backend/app/rag/topic_embeddings.json` (data file, not in the manifest) | the 7 stored topic vectors regenerated with the new model |
+
+Not changed: chat model calls, prompts, the scanner, rules, scoring, the report, any API. `backend/app/rag/retriever.py` is as it already was on `main`.
+Tests: `tests/test_local_embedding_endpoint.py`, `tests/test_rag_degraded_model_fallback.py`.
+
 ## 18 Nov 2026 (eighth change): full marks show 100 on a Quick Scan (owner's decision, 2026-11-18; scorecard 3.6.0)
 
 Owner's rule: when every row earns its full marks the score is 100. A scan of a site that earned 48 + 36 + 16 = 100 marks showed 99/100 because a Quick Scan was held at 99 (100 needed a Deep Scan at full coverage and high confidence).
