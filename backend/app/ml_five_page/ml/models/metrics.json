@@ -1,7 +1,7 @@
 {
  "meta": {
-  "version": "policy_reader-202612010717-21a01a19",
-  "trained_at": "2026-12-01T07:17:23.190496+00:00",
+  "version": "policy_reader-202612170606-21a01a19",
+  "trained_at": "2026-12-17T06:06:35.822897+00:00",
   "data_hash": "21a01a19e5d2d17a",
   "quotes": 164,
   "quotes_from_reports": 159,
