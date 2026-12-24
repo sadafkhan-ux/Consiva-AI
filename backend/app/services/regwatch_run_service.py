@@ -1,8 +1,9 @@
 """Orchestration for Agent 5, and its entry points from the worker.
 
-Lives beside ropa_run_service, dsr_run_service and incident_run_service for the same
-reason they do: it is the seam between the platform (jobs, sessions, transactions) and
-the agent's own logic, so app/jobs/worker.py imports one module per agent.
+It is the seam between the platform (jobs, sessions, transactions) and the agent's own
+logic, so app/jobs/worker.py imports one module per agent -- the same reason ROPA, DSR
+and Breach Response had their own *_run_service modules before those agents moved to
+the Enterprise codebase.
 
 WHAT IS QUEUED, AND WHAT IS NOT
 -------------------------------

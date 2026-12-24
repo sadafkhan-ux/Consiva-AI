@@ -167,7 +167,10 @@ def test_every_illegal_move_is_refused(origin, destination):
         lifecycle.assert_transition(origin, destination)
 
 
-# ── The confidence vocabulary, shared with Agent 4 ──────────────────────────────
+# ── The confidence vocabulary ────────────────────────────────────────────────────
+# Agent 4 (Breach Response) used to carry the same vocabulary and a test here checked
+# the two stayed identical; Agent 4 now lives only in the Enterprise codebase, so
+# there is nothing in this repo left to compare against.
 
 def test_confirmed_is_not_machine_assertable():
     """Deciding a regulation definitely applies is a position the organisation takes,
@@ -176,16 +179,6 @@ def test_confirmed_is_not_machine_assertable():
     assert watch.MACHINE_ASSERTABLE_CONFIDENCE == frozenset(
         {watch.PROBABLE, watch.POSSIBLE, watch.UNKNOWN}
     )
-
-
-def test_the_confidence_vocabulary_is_agent_4s_exactly():
-    """Same question shape, same answers. Divergence here would mean two vocabularies
-    a reviewer has to hold in their head at once."""
-    from app.agents.breach.schemas import incident
-
-    assert watch.CONFIDENCE_LEVELS == incident.CONFIDENCE_LEVELS
-    assert watch.CONFIDENCE_ORDER == incident.CONFIDENCE_ORDER
-    assert watch.MACHINE_ASSERTABLE_CONFIDENCE == incident.MACHINE_ASSERTABLE_CONFIDENCE
 
 
 def test_at_least_orders_confidence_correctly():

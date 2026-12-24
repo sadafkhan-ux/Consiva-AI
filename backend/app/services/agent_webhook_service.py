@@ -1,6 +1,7 @@
 """Outbound event notifications to an external-partner endpoint, fired when a
-ROPA run or a Consent Agent API scan reaches a final state (completed or
-failed).
+Consent Agent API scan reaches a final state (completed or failed). (A ROPA
+discovery run used to fire these too, before ROPA moved to the Enterprise
+codebase; that agent's own copy of this module still does.)
 
 NOT the same thing as `webhook_service.py`: that module delivers to a
 CALLER-supplied, per-scan `webhook_url` (customer-configured, SSRF-checked,
@@ -24,8 +25,9 @@ exist for exactly this: the caller that created the run or scan is the one who
 actually knows which environment started it, and may pass its own destination
 and secret to override the fixed config for that one delivery. Neither is
 persisted anywhere by this module -- callers that need the override to survive
-past the original request (a connector-pull discovery run the worker executes
-later) persist it themselves (migration 0032) and pass it back in at send time.
+past the original request (an async job, e.g. consent_api_chain, that the worker
+executes later) persist it themselves (migration 0032) and pass it back in at
+send time.
 
 Fire-and-forget by design: the run/scan's own state is already durably
 persisted by the time this is called, so a partner endpoint being briefly
@@ -49,9 +51,8 @@ from typing import Any
 
 import httpx
 
-from app.agents.ropa.connectors.base import ConnectorError
-from app.agents.ropa.connectors.factory import decrypt_credential, encrypt_credential
 from app.config import get_settings
+from app.core.credential_crypto import ConnectorError, decrypt_credential, encrypt_credential
 from app.scanner.url_safety import assert_safe_url
 
 logger = logging.getLogger(__name__)

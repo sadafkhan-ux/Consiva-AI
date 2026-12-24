@@ -5,11 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agents.dsr.connectors import factory as dsr_factory
-from app.agents.dsr.connectors.authorization import SourceNotAuthorizedError
 from app.agents.regwatch.services import collection_service
-from app.agents.ropa.connectors import factory as ropa_factory
-from app.agents.ropa.connectors.base import ConnectorError
 from app.config import get_settings
 from app.core.credential_refs import CredentialRefNotAllowedError, assert_credential_ref_allowed
 from app.jobs import queue
@@ -46,20 +42,11 @@ def test_the_error_never_repeats_the_name_it_refused():
 
 
 def test_no_connector_reads_a_platform_secret_from_the_environment(monkeypatch):
-    """The three places that read a credential_ref from the environment all refuse a platform variable BEFORE reading it."""
+    """The places that read a credential_ref from the environment all refuse a platform variable BEFORE reading it.
+    (The ROPA and DSR connectors' own versions of this guarantee are tested alongside ROPA and DSR, in the Enterprise codebase where both agents now live.)"""
     monkeypatch.setenv("CONSIVA_JWT_SECRET", "must-never-be-returned")
-    with pytest.raises(ConnectorError):
-        ropa_factory._resolve_secret("CONSIVA_JWT_SECRET")
-    with pytest.raises(SourceNotAuthorizedError):
-        dsr_factory._resolve_secret("CONSIVA_JWT_SECRET", purpose="read")
     with pytest.raises(collection_service.SourceNotAuthorizedError):
         collection_service._resolve_credential(SimpleNamespace(credential_ref="CONSIVA_JWT_SECRET"))
-
-
-def test_a_source_credential_still_resolves_for_a_variable_made_for_it(monkeypatch):
-    monkeypatch.setenv("CRM_READONLY_PASSWORD", "s3cret")
-    assert ropa_factory._resolve_secret("CRM_READONLY_PASSWORD") == "s3cret"
-    assert dsr_factory._resolve_secret("CRM_READONLY_PASSWORD", purpose="read") == "s3cret"
 
 
 # ── one bad link must not fail a scan ───────────────────────────────────────────────────────────────────────────────────────────

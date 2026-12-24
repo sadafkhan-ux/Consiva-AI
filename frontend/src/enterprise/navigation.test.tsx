@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../ConsentAgentView", () => ({ ConsentAgentView: ({ wholeSite }: { wholeSite?: boolean }) => <div data-testid="consent-stub">{wholeSite ? "whole-site" : "five-page"}</div> }));
-vi.mock("../components/BreachConsole", () => ({ BreachConsole: () => <div>breach</div> }));
 vi.mock("../enterprise/EnterpriseWorkspace", () => ({ EnterpriseWorkspace: () => <div data-testid="enterprise-workspace">workspace</div> }));
 
 import App from "../App";
@@ -25,12 +24,10 @@ describe("navigation", () => {
     expect(window.location.hash).toBe("#/dpdp");
   });
 
-  it("leaves Privacy Policy as the 5-page screen and the other items working", async () => {
+  it("leaves Privacy Policy as the 5-page screen", async () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Privacy Policy" }));
     expect(screen.getByTestId("consent-stub")).toHaveTextContent("five-page");
-    fireEvent.click(screen.getByRole("button", { name: "Data Breach" }));
-    expect(await screen.findByText("breach")).toBeInTheDocument();
   });
 
   it("an old #/enterprise address opens the Enterprise DPDP agent", async () => {

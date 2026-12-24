@@ -7,12 +7,9 @@ import { LoginScreen } from "./components/LoginScreen";
 import { agentFromHash, writeHash } from "./components/dsrRoute";
 import { ReportPage } from "./report/print/ReportPage";
 
-// Each of the other five consoles is its own chunk: the sign-in screen and the Consent console (the one everybody opens first) no longer carry their code. The
+// Each of the other consoles is its own chunk: the sign-in screen and the Consent console (the one everybody opens first) no longer carry their code. The
 // report page stays in the main chunk on purpose: the server prints it, and a separate chunk to fetch added about 0.3 s to every PDF (measured).
-const BreachConsole = lazy(() => import("./components/BreachConsole").then((m) => ({ default: m.BreachConsole })));
-const DsrConsole = lazy(() => import("./components/DsrConsole").then((m) => ({ default: m.DsrConsole })));
 const RegWatchConsole = lazy(() => import("./components/RegWatchConsole").then((m) => ({ default: m.RegWatchConsole })));
-const RopaDashboard = lazy(() => import("./components/RopaDashboard").then((m) => ({ default: m.RopaDashboard })));
 const SystemHealth = lazy(() => import("./components/SystemHealth").then((m) => ({ default: m.SystemHealth })));
 
 const EnterpriseWorkspace = lazy(() => import("./enterprise/EnterpriseWorkspace").then((m) => ({ default: m.EnterpriseWorkspace })));
@@ -20,10 +17,11 @@ const EnterpriseWorkspace = lazy(() => import("./enterprise/EnterpriseWorkspace"
 const MlFivePageView = lazy(() => import("./mlFivePage/ConsentAgentView").then((m) => ({ default: m.ConsentAgentView })));
 const MlFivePageReport = lazy(() => import("./mlFivePage/report/print/ReportPage").then((m) => ({ default: m.ReportPage })));
 
-type Agent = "consent" | "ropa" | "dsr" | "breach" | "regwatch" | "enterprise" | "dpdp" | "system" | "mlfivepage";
+type Agent = "consent" | "regwatch" | "enterprise" | "dpdp" | "system" | "mlfivepage";
 
 /**
- * Shell around the five agents. Agent 1's UI is unchanged -- it moved verbatim
+ * Shell around the agents kept in this codebase (ROPA, DSR and Data Breach now live
+ * only in the Enterprise codebase). Agent 1's UI is unchanged -- it moved verbatim
  * into ConsentAgentView; this file only adds the sign-in gate and the switcher.
  */
 export default function App() {
@@ -60,7 +58,7 @@ export default function App() {
 
 function Console() {
   const [profile, setProfile] = useState<Profile | null>(() => getProfile());
-  // The active agent lives in the address (#/dsr/...), so a reload returns to it instead of to Consent.
+  // The active agent lives in the address (#/regwatch, #/dpdp, ...), so a reload returns to it instead of to Consent.
   // An old #/enterprise address opens the Enterprise item, which is now the Enterprise DPDP agent.
   const [agent, setAgentState] = useState<Agent>(() => {
     const a = agentFromHash(window.location.hash) ?? "consent";
@@ -129,9 +127,6 @@ function Console() {
 
   const AGENTS: { id: Agent; label: string }[] = [
     { id: "consent", label: "Privacy Policy" },
-    { id: "ropa", label: "ROPA" },
-    { id: "dsr", label: "DSR" },
-    { id: "breach", label: "Data Breach" },
     { id: "regwatch", label: "Regulatory Watch" },
     // One Enterprise item (owner's decision, 20 Nov 2026): it opens the Enterprise DPDP agent (96 parameters, method 3). The whole-site 5-page screen is no longer
     // in the menu; the 5-page agent itself (Privacy Policy) is unchanged.
@@ -202,9 +197,6 @@ function Console() {
           {agent === "consent" && <ConsentAgentView />}
           {agent === "system" && <Suspense fallback={<div className="muted" style={{ padding: 16 }}>Loading…</div>}><SystemHealth /></Suspense>}
           <Suspense fallback={<div className="muted" style={{ padding: 16 }}>Loading…</div>}>
-            {agent === "ropa" && <RopaDashboard />}
-            {agent === "dsr" && <DsrConsole onOpenRopa={() => setAgent("ropa")} />}
-            {agent === "breach" && <BreachConsole />}
             {agent === "regwatch" && <RegWatchConsole />}
             {agent === "dpdp" && <EnterpriseWorkspace />}
             {agent === "mlfivepage" && <MlFivePageView />}
